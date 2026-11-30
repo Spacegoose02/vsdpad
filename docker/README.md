@@ -39,6 +39,12 @@ That's it: the PC remembers the server and follows it from now on, also after a 
 the server's settings page with the PC's name next to them. **Disconnect** in the same panel makes the PC stand on its own
 again (it keeps its last copy).
 
+Connect as many PCs as you like (yours, your family's) and sign in from as many browsers as you like. The **Devices**
+tab on the server lists the pads under each PC's name, and each pad can show its own profile, so you can set up and fix
+everyone's pads from one place. Every PC needs this version of VSD Pad: an older one shows its M18 under the same name
+as everyone else's. (An M18 has no serial number, so each PC's M18 is named after the PC, e.g. `m18-wife-pc`. The first
+PC to connect keeps the pages the old `m18` entry had.)
+
 (Scripts can still use `run.py --connect http://<server>:8765 --password … [--upload-layout]` and `--disconnect`.)
 
 ## Updates for the Windows app

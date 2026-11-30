@@ -1,5 +1,5 @@
 """The running app: finds devices, keeps each one drawn and responsive, runs actions, live keys and app rules."""
-import collections, os, re, threading, time
+import collections, dataclasses, os, re, threading, time
 
 from . import devices as devmod
 from .actions import Context, Gestures
@@ -52,9 +52,16 @@ class DeviceRunner(threading.Thread):
         cfg = cfg or self.cfg or self.app.store.get()
         return cfg["devices"].get(self.info.id) or {"layout": cfg["layouts"][0]["id"]}
 
-    def layout(self, cfg=None):
+    def view(self, cfg=None):
+        """The profile this pad shows and its pages / theme / app rules (each pad can show its own profile)."""
         cfg = cfg or self.cfg or self.app.store.get()
-        return find_layout(cfg, self.dcfg(cfg)["layout"])
+        if self.info.id not in cfg.get("devices", {}):
+            return {"profile": None, "name": "", "layout": find_layout(cfg, self.dcfg(cfg)["layout"]),
+                    "theme": cfg.get("theme", "modern"), "rules": cfg.get("profiles", {})}
+        return layoutprofiles.view(cfg, self.info.id, self.info.cols, self.info.rows)
+
+    def layout(self, cfg=None):
+        return self.view(cfg)["layout"]
 
     def page(self):
         lay = self.layout()
@@ -186,7 +193,7 @@ class DeviceRunner(threading.Thread):
             dn = self.app.daynight.state(self.cfg)
             versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick)
         self.seen = versions
-        cfg, dcfg, lay = self.cfg, self.dcfg(), self.layout()
+        cfg, dcfg, view = self.cfg, self.dcfg(), self.view()
         bright = dcfg.get("brightness")  # a pad's own brightness wins; then day/night; then the normal one
         if bright is None:
             bright = cfg.get("brightness", 80) if dn["brightness"] is None else dn["brightness"]
@@ -198,7 +205,7 @@ class DeviceRunner(threading.Thread):
         if getattr(self.dev, "rotation", None) is not None:
             self.dev.rotation = dcfg.get("rotation", 0)
         page = self.page()
-        theme = page.get("theme") or dn["theme"] or cfg.get("theme", "modern")  # a page's own theme wins
+        theme = page.get("theme") or dn["theme"] or view["theme"]  # a page's own theme wins
         backdrop = page.get("backdrop")
         offsets = dcfg.get("row_offset", [])
         changed = False
@@ -208,6 +215,8 @@ class DeviceRunner(threading.Thread):
             row = (slot - 1) // self.info.cols
             dy = offsets[row] if row < len(offsets) else 0
             lv = self.app.live_content(key)
+            if lv and key["live"].get("plugin") == "profiles":   # "profile in use": this pad's own
+                lv = {**lv, "text": view["name"] or lv.get("text")}
             if slot in flashing:
                 lv = {"icon": "⚠", "label": "Didn't work", "color": [255, 80, 80]}
             if key and not animating and self.app.renderer.is_animated(key, lv):
@@ -226,13 +235,14 @@ class DeviceRunner(threading.Thread):
         return changed
 
     def status(self):
-        lay = self.layout()
+        view = self.view()
+        lay = view["layout"]
         shown = self.connected or (time.monotonic() - self.disconnected_at) < STATUS_GRACE_S
         return {"id": self.info.id, "model": self.info.model, "name": self.dcfg().get("name", self.info.model),
                 "connected": self.connected, "status": "connected" if self.connected else ("reconnecting" if shown else "disconnected"),
                 "cols": self.info.cols, "rows": self.info.rows, "buttons": self.info.buttons, "layout": lay["id"],
                 "page": self.nav.current, "page_id": self.nav.current_id, "last_press": self.last_press,
-                "press_seq": self.press_seq, "dimmed": self.dimmed}
+                "press_seq": self.press_seq, "dimmed": self.dimmed, "profile": view["profile"], "profile_name": view["name"]}
 
 
 class App:
@@ -295,6 +305,7 @@ class App:
             self.notes = []
         else:
             infos, self.notes = devmod.discover(self.hid)
+        infos = self.qualify(infos)
         for info in infos:
             with self._lock:
                 if info.id in self._runners:
@@ -305,16 +316,33 @@ class App:
             LOG.info("found %s%s", info.model, f" (back after {time.monotonic() - lost:.0f}s)" if lost else "")
             r.start()
 
+    def qualify(self, infos):
+        """On a PC that follows a server, a pad without a serial number (the M18) gets the PC's name in its id, so
+        the M18 on your PC and the one on another PC are two pads there, each with its own pages and profile."""
+        if self.follower is None:
+            return infos
+        from .sync import pc_device_id
+        out = []
+        for info in infos:
+            new = pc_device_id(info.id)
+            if new != info.id:
+                base = getattr(info, "base_id", info.id)
+                info = dataclasses.replace(info, id=new)
+                info.base_id = base
+            out.append(info)
+        return out
+
     def _factory(self, info):
         if self.fake is not None:
-            return next(d for d in self.fake if d.info.id == info.id)
+            return next(d for d in self.fake if d.info.id == getattr(info, "base_id", info.id))
         return devmod.open_device(info, self.hid)
 
     def device_present(self, info):
         if self.fake is not None:
-            return any(d.info.id == info.id for d in self.fake)
+            return any(i.id == info.id for i in self.qualify([d.info for d in self.fake]))
         try:
             infos, _ = devmod.discover(self.hid)
+            infos = self.qualify(infos)
         except Exception:
             return True
         return any(i.id == info.id for i in infos)

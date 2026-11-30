@@ -523,6 +523,8 @@ class SettingsServer:
                         return self._json(srv.app.hub.receive_file(body))
                     if path == "/sync/upload":
                         return self._json(srv.app.hub.upload(body))
+                    if path == "/sync/profile":
+                        return self._json(srv.app.hub.profile(body))
                     if path == "/api/config":
                         return self._json(srv.save_config(body))
                     if path == "/api/run":

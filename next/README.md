@@ -39,7 +39,12 @@ To go back to the old app: Quit the new one from its tray icon and start the old
 1. Open the **Profiles** tab, type a name (e.g. *Gaming*), choose *A copy of the one in use* or *Empty pages*, click **+ Add and use**.
 2. The **Keys** tab now edits Gaming. Make your keys and click **Save & apply**.
 3. To switch from the pad: pick a key, add the step **Profiles → Switch to profile…** (or **Next profile**), Save.
-4. To switch at set times: Profiles tab, **+ Add a time**, pick the time, profile and days, Save.
+4. To switch at set times: Profiles tab, **+ Add a time**, pick the time, profile and days (and, if you like, one pad), Save.
+
+Each pad shows its own profile: the Mini can show Gaming while the M18 shows Work. Pick one per pad in the **Devices**
+tab. A key with **Switch to profile** changes the pad it's on; tick *Every pad* to change them all. **Use on all pads**
+in the Profiles tab puts every pad on one profile. The Keys tab edits the profile marked *Editing*; **Edit keys** on
+another profile changes that without moving any pad.
 
 Brightness, dimming, day/night and plugin settings are the same in every profile. App switching rules and the theme belong to each profile.
 

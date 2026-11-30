@@ -125,6 +125,7 @@
   .ipick-foot .hint { margin: 0; flex: 1; min-width: 160px; }
   .iconfield { display: flex; gap: 8px; align-items: center; }
   .iconfield .ico-box { width: 44px; height: 38px; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center; justify-content: center; background: var(--bg); flex: none; }
+  .pcgroup { grid-column: 1 / -1; margin: 10px 0 -4px; display: flex; gap: 8px; align-items: center; }
 </style>
 </head>
 <body>
@@ -356,7 +357,11 @@ async function load() {
 function renderPills() {
   const box = $("#devpills"); box.replaceChildren();
   const devs = S.status.devices || [];
-  if (profileList().length > 1) box.append(h("span", { class: "pill on", title: "Profile in use (Profiles tab)" }, "▦ " + ((S.status.profile || {}).name || "")));
+  if (profileList().length > 1) {
+    const mixed = Object.keys(C().devices || {}).some(id => padProfile(id) !== activeProfile());
+    box.append(h("span", { class: "pill on", title: mixed ? "The Keys tab edits this profile. Pads can show other profiles (Devices tab)." : "Profile in use (Profiles tab)" },
+      "▦ " + (mixed ? "Editing " : "") + ((S.status.profile || {}).name || "")));
+  }
   const server = S.status.server, agents = S.status.agents || [];
   if (server && agents.length) box.append(h("span", { class: "pill on", title: agents.map(a => a.address).join(", ") }, "🖥 " + agents.map(a => a.name).join(", ")));
   if (!devs.length && !(server && !agents.length))
@@ -444,7 +449,7 @@ const backKey = () => ({ icon: "←", label: "Back", color: [200, 200, 210], tap
 const opensPage = (k, id) => (k.tap || []).some(s => s.plugin === "pages" && s.action === "open" && s.params && s.params.page === id);
 const hasBack = p => Object.values(p.keys).some(k => (k.tap || []).some(s => s.plugin === "pages" && s.action === "back"));
 function shownOn(pid) {
-  return (S.status.devices || []).filter(d => d.layout === lay().id && d.page_id === pid).length > 0;
+  return (S.status.devices || []).filter(d => onEdited(d) && d.layout === lay().id && d.page_id === pid).length > 0;
 }
 function pageBar() {
   const pages = lay().pages, cur = page();
@@ -801,9 +806,21 @@ function renderDevices(m) {
   const wrap = h("div", { class: "cards" });
   for (const d of (S.status.devices || [])) if (!known.has(d.id)) ids.push(d.id);
   if (!ids.length) m.append(h("p", { class: "empty" }, "No devices yet. Plug in your pad or Stream Deck; it shows up here by itself."));
+  const pcOf = id => (devs[id] && devs[id].pc) || (liveDev(id) || {}).agent || "";
+  const pcs = [...new Set(ids.filter(id => devs[id]).map(pcOf))];
+  const grouped = S.status.server && (pcs.length > 1 || pcs[0]);
+  if (grouped) ids.sort((a, b) => pcs.indexOf(pcOf(a)) - pcs.indexOf(pcOf(b)));
+  let lastPc = null, multi = profileList().length > 1;
   for (const id of ids) {
     const d = devs[id], st = liveDev(id);
     if (!d) continue;
+    if (grouped && pcOf(id) !== lastPc) {
+      lastPc = pcOf(id);
+      const online = (S.status.agents || []).some(a => a.name === lastPc);
+      wrap.append(h("h3", { class: "pcgroup" }, "🖥 " + (lastPc || "PC not known yet"),
+        lastPc ? h("span", { class: "pill " + (online ? "on" : "off") }, online ? "online" : "offline") : null));
+    }
+    const pid = padProfile(id), editing = pid === activeProfile();
     const l = C().layouts.find(x => x.id === d.layout) || C().layouts[0];
     const rows = l.rows;
     d.row_offset ||= Array(rows).fill(0);
@@ -812,6 +829,14 @@ function renderDevices(m) {
       h("h2", {}, d.name || id, h("span", { class: "pill " + (st ? (st.status === "connected" ? "on" : "mid") : "off") }, st ? st.status : "not plugged in")),
       h("p", {}, (st ? st.model : "") + ` · ${l.cols}×${l.rows} keys`),
       h("label", { class: "f" }, h("span", {}, "Name"), h("input", { value: d.name || "", maxlength: 32, oninput: e => { d.name = e.target.value; markDirty(); } })),
+      multi ? h("label", { class: "f" }, h("span", {}, "Profile"), h("select", { onchange: e => {
+          const v = e.target.value; profileOp({ do: "pad", device: id, profile: v }, (d.name || id) + " shows " + profileName(v) + " now"); } },
+        profileList().map(p => h("option", { value: p.id, selected: p.id === pid }, p.name + (p.id === activeProfile() ? " (editing)" : "")))),
+        h("div", { class: "hint" }, "Only this pad changes. Every pad can show a different profile.")) : null,
+      !editing ? h("div", { class: "f", style: "margin-bottom:12px" }, h("span", {}, "Pages"), h("div", {},
+        h("p", { class: "hint", style: "margin:0 0 6px" }, "This pad shows " + profileName(pid) + ". The Keys tab is editing " + profileName(activeProfile()) + "."),
+        h("button", { class: "btn small", onclick: () => profileOp({ do: "edit", profile: pid }, "Editing " + profileName(pid) + " now. No pad moved.").then(r => { if (r) { tab = "keys"; render(); } }) },
+          "Edit " + profileName(pid) + "'s keys"))) :
       h("label", { class: "f" }, h("span", {}, "Pages"), h("select", { onchange: e => {
           if (e.target.value === "__new") { const nl = newLayoutFor(l, d.name); d.layout = nl.id; } else d.layout = e.target.value;
           markDirty(); render(); } },
@@ -1066,6 +1091,10 @@ function startupPanel() {
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const profileList = () => (C().layout_profiles ? C().layout_profiles.list : [{ id: "main", name: "Main" }]);
 const activeProfile = () => (C().layout_profiles ? C().layout_profiles.active : "main");
+const padProfile = id => ((C().devices || {})[id] || {}).profile || activeProfile();   // the profile a pad shows
+const onEdited = d => !d.profile || d.profile === activeProfile();                       // a live pad shows what the Keys tab edits
+const profileName = pid => (profileList().find(p => p.id === pid) || { name: "?" }).name;
+const padName = id => ((C().devices || {})[id] || {}).name || id;
 async function profileOp(body, msg) {
   if (dirty) {
     if (!confirm("Save your changes first? (They belong to the profile you're editing now.)")) return false;
@@ -1075,22 +1104,27 @@ async function profileOp(body, msg) {
   catch (e) { toast(e.message, true); return false; }
 }
 function renderProfiles(m) {
-  const list = profileList(), act = activeProfile();
+  const list = profileList(), act = activeProfile(), padIds = Object.keys(C().devices || {});
   const rows = h("table", { class: "list" });
   list.forEach((p, i) => {
     const on = p.id === act;
     const pages = on ? C().layouts.reduce((n, l) => n + l.pages.length, 0) : (p.saved ? p.saved.layouts.reduce((n, l) => n + l.pages.length, 0) : 0);
+    const pads = padIds.filter(id => padProfile(id) === p.id), everyPad = padIds.length && pads.length === padIds.length;
     rows.append(h("tr", {},
-      h("td", {}, h("b", {}, p.name), on ? h("span", { class: "pill on", style: "margin-left:8px" }, "In use") : null),
+      h("td", {}, h("b", {}, p.name), on ? h("span", { class: "pill on", style: "margin-left:8px", title: "The Keys tab edits this one" }, "Editing") : null,
+        h("div", { class: "hint" }, everyPad && padIds.length > 1 ? "On every pad" : pads.length ? "On " + pads.map(padName).join(", ") : "Not on any pad")),
       h("td", { class: "hint" }, pages + (pages === 1 ? " page" : " pages")),
-      h("td", { style: "text-align:right;white-space:nowrap" },
+      h("td", { style: "text-align:right;line-height:2.2" },
         on ? h("button", { class: "btn small", onclick: () => { tab = "keys"; render(); } }, "Edit keys")
-           : h("button", { class: "btn small primary", onclick: () => profileOp({ do: "switch", profile: p.id }, "Switched to " + p.name) }, "Use now"),
+           : h("button", { class: "btn small", title: "Edit its keys in the Keys tab. No pad changes.", onclick: () =>
+               profileOp({ do: "edit", profile: p.id }, "Editing " + p.name + ". No pad moved.").then(r => { if (r) { tab = "keys"; render(); } }) }, "Edit keys"),
+        everyPad ? null : [" ", h("button", { class: "btn small primary", disabled: !padIds.length, onclick: () =>
+               profileOp({ do: "switch", profile: p.id }, "Every pad shows " + p.name + " now") }, padIds.length > 1 ? "Use on all pads" : "Use now")],
         " ", h("button", { class: "btn small", title: "Move up", disabled: i === 0, onclick: () => profileOp({ do: "move", profile: p.id, by: -1 }) }, "▲"),
         " ", h("button", { class: "btn small", title: "Move down", disabled: i === list.length - 1, onclick: () => profileOp({ do: "move", profile: p.id, by: 1 }) }, "▼"),
         " ", h("button", { class: "btn small", onclick: () => { const n = prompt("New name for " + p.name, p.name); if (n && n.trim() && n !== p.name) profileOp({ do: "rename", profile: p.id, name: n.trim() }, "Renamed"); } }, "Rename"),
-        " ", h("button", { class: "btn small danger", disabled: on, title: on ? "Switch to another profile first" : "", onclick: () => {
-          if (confirm("Delete the profile " + p.name + " and all its pages?\n\nUndo save brings it back.")) profileOp({ do: "delete", profile: p.id }, "Deleted " + p.name); } }, "Delete"))));
+        " ", h("button", { class: "btn small danger", disabled: on, title: on ? "Edit another profile first" : "", onclick: () => {
+          if (confirm("Delete the profile " + p.name + " and all its pages?" + (pads.length ? "\n\n" + pads.map(padName).join(", ") + " will show " + profileName(act) + " instead." : "") + "\n\nUndo save brings it back.")) profileOp({ do: "delete", profile: p.id }, "Deleted " + p.name); } }, "Delete"))));
   });
   const name = h("input", { maxlength: 24, placeholder: "e.g. Gaming" });
   const start = h("select", {}, h("option", { value: "copy" }, "A copy of the one in use"), h("option", { value: "empty" }, "Empty pages"));
@@ -1103,18 +1137,22 @@ function renderProfiles(m) {
     } }, "+ Add and use")));
   const main = h("div", { class: "panel" }, h("h2", {}, "Profiles"),
     h("p", { class: "hint", style: "margin:-4px 0 12px" }, "A profile is a whole set of pages, e.g. one for work, one for games and one for streaming. ",
-      "The Keys tab edits the profile in use. Brightness, plugins and day/night are the same in every profile. ",
-      "To switch from the pad, add a key with Profiles → Switch to profile (or Next profile)."),
+      "Each pad shows its own profile: pick one per pad in the Devices tab, e.g. Work on one PC and Gaming on another. ",
+      "The Keys tab edits the profile marked Editing; editing another one doesn't move any pad. Brightness, plugins and day/night are the same in every profile. ",
+      "To switch from the pad, add a key with Profiles → Switch to profile (or Next profile). It switches that pad only, unless you tick Every pad."),
     rows, add);
   // schedule
   const lp = C().layout_profiles;
   const sched = lp ? (lp.schedule ||= []) : [];
-  const st = h("table", { class: "list" }, h("tr", {}, h("th", {}, "At"), h("th", {}, "Switch to"), h("th", {}, "On"), h("th", {})));
+  const st = h("table", { class: "list" }, h("tr", {}, h("th", {}, "At"), h("th", {}, "Switch to"), h("th", {}, "Pads"), h("th", {}, "On"), h("th", {})));
   sched.forEach((s, i) => {
     s.days ||= [0, 1, 2, 3, 4, 5, 6];
     st.append(h("tr", {},
       h("td", { style: "width:110px" }, h("input", { type: "time", value: s.at, onchange: e => { s.at = e.target.value; markDirty(); } })),
       h("td", {}, h("select", { onchange: e => { s.profile = e.target.value; markDirty(); } }, list.map(p => h("option", { value: p.id, selected: p.id === s.profile }, p.name)))),
+      h("td", {}, h("select", { onchange: e => { if (e.target.value) s.pads = [e.target.value]; else delete s.pads; markDirty(); } },
+        h("option", { value: "", selected: !(s.pads && s.pads.length) }, "Every pad"),
+        padIds.map(id => h("option", { value: id, selected: !!(s.pads && s.pads.includes(id)) }, padName(id))))),
       h("td", {}, h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, DAYS.map((d, di) => h("label", { class: "chk" },
         h("input", { type: "checkbox", checked: s.days.includes(di), onchange: e => {
           s.days = e.target.checked ? [...new Set([...s.days, di])].sort() : s.days.filter(x => x !== di);
@@ -1122,7 +1160,7 @@ function renderProfiles(m) {
       h("td", {}, h("button", { class: "btn small danger", onclick: () => { sched.splice(i, 1); markDirty(); render(); } }, "✕"))));
   });
   const schedule = h("div", { class: "panel" }, h("h2", {}, "Switch on a schedule"),
-    h("p", { class: "hint", style: "margin:-4px 0 12px" }, "At each time the pad switches profile. If you switch by hand in between, it leaves you alone until the next time. Press Save to keep changes here."),
+    h("p", { class: "hint", style: "margin:-4px 0 12px" }, "At each time the pads switch profile (all of them, or the one you pick). If you switch by hand in between, it leaves you alone until the next time. Press Save to keep changes here."),
     list.length < 2 ? h("p", { class: "empty" }, "Add a second profile first.") : (sched.length ? st : h("p", { class: "empty" }, "Nothing scheduled.")),
     h("div", { class: "actions" }, h("button", { class: "btn", disabled: list.length < 2 || sched.length >= 40,
       onclick: () => { sched.push({ profile: list.find(p => p.id !== act).id, at: "18:00", days: [0, 1, 2, 3, 4] }); markDirty(); render(); } }, "+ Add a time")));
@@ -1322,7 +1360,7 @@ setInterval(async () => {
       if (learning && Date.now() < learning.until && d.layout === learning.layout && d.last_press > d.cols * d.rows) {
         const l = learning; learning = null; assignButton(d.id, l.pos, d.last_press); continue;
       }
-      if (tab === "keys" && d.layout === lay().id) flash(d.last_press);
+      if (tab === "keys" && onEdited(d) && d.layout === lay().id) flash(d.last_press);
     }
     if (learning && Date.now() > learning.until) { learning = null; toast("No button pressed", true); render(); }
     if (tab === "keys") document.querySelectorAll(".tabchip[data-page]").forEach(t => {
