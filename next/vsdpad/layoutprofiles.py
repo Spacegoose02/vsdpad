@@ -14,6 +14,11 @@ doesn't need to know about profiles. The others are kept in `layout_profiles`:
   }
 
 Brightness, dimming, day/night, plugin settings and pads stay the same in every profile.
+
+Each pad can show its own profile: `devices.<id>.profile` pins it (e.g. the kids' Mini on "Games" while the M18 is
+on "Work"). A pad without a pin shows the profile in use. The profile in use is also the one the settings page edits;
+picking another one to edit pins the other pads first, so editing never moves a pad. A pad pinned to a profile that
+isn't in use is drawn from that profile's saved pages (`saved.device_layouts` says which of them).
 """
 import copy, datetime as dt, threading
 
@@ -64,10 +69,14 @@ def validate(cfg):
             validate_config(sub)
         except ValueError as e:
             _need(False, f"profile {p['name']}: {e}")
+    for did, dev in (cfg.get("devices") or {}).items():
+        _need(dev.get("profile") in (None, *ids), f"device {dev.get('name', did)}: unknown profile {dev.get('profile')!r}")
     sched = lp.get("schedule", [])
     _need(isinstance(sched, list) and len(sched) <= MAX_SCHEDULE, f"profiles: up to {MAX_SCHEDULE} schedule entries")
     for i, s in enumerate(sched, 1):
         _need(isinstance(s, dict) and s.get("profile") in ids, f"schedule entry {i}: pick a profile")
+        _need(isinstance(s.get("pads", []), list) and all(isinstance(x, str) for x in s.get("pads", [])),
+              f"schedule entry {i}: bad pad list")
         _need(isinstance(s.get("at"), str) and HHMM_RE.match(s["at"]), f"schedule entry {i}: the time must look like 18:00")
         days = s.get("days", list(range(7)))
         _need(isinstance(days, list) and days and all(isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6 for d in days),
@@ -96,6 +105,48 @@ def summary(cfg):
 
 def active(cfg):
     return next(p for p in summary(cfg) if p["active"])
+
+
+def device_profile(cfg, did):
+    """The id of the profile this pad shows."""
+    lp = cfg.get("layout_profiles")
+    if not lp:
+        return "main"
+    pin = (cfg.get("devices", {}).get(did) or {}).get("profile")
+    return pin if any(p["id"] == pin for p in lp["list"]) else lp["active"]
+
+
+def _fit(layouts, want, cols, rows):
+    """A layout id from `layouts` for a pad: `want` if there, else one of the same size, else the first."""
+    ids = {lay["id"] for lay in layouts}
+    if want in ids:
+        return want
+    same = next((lay for lay in layouts if (lay["cols"], lay["rows"]) == (cols, rows)), None)
+    return (same or layouts[0])["id"]
+
+
+def view(cfg, did, cols=None, rows=None):
+    """What a pad shows: {"profile", "name", "layouts", "layout" (the layout dict), "theme", "rules"}."""
+    pid = device_profile(cfg, did)
+    lp = cfg.get("layout_profiles")
+    dev = cfg.get("devices", {}).get(did) or {}
+    if not lp or pid == lp["active"]:
+        layouts, theme, rules = cfg["layouts"], cfg.get("theme", "modern"), cfg.get("profiles", {})
+        want = dev.get("layout")
+        name = active(cfg)["name"]
+    else:
+        entry = next(p for p in lp["list"] if p["id"] == pid)
+        saved = entry["saved"]
+        layouts, theme = saved["layouts"], saved.get("theme") or cfg.get("theme", "modern")
+        rules = saved.get("profiles", {"enabled": True, "rules": []})
+        want = saved.get("device_layouts", {}).get(did)
+        name = entry["name"]
+    if cols is None:   # the pad's size: from the layout it has in the profile in use
+        cur = next((lay for lay in cfg["layouts"] if lay["id"] == dev.get("layout")), cfg["layouts"][0])
+        cols, rows = cur["cols"], cur["rows"]
+    lid = _fit(layouts, want, cols, rows)
+    return {"profile": pid, "name": name, "layouts": layouts, "layout": next(lay for lay in layouts if lay["id"] == lid),
+            "theme": theme, "rules": rules}
 
 
 def find(cfg, ref):
@@ -218,6 +269,71 @@ def _place_devices(cfg, remembered, old_sizes):
         dev["layout"] = (same or lays[0])["id"]
 
 
+def switch_all(cfg, ref):
+    """Every pad shows this profile (and the settings page edits it). Returns its name."""
+    name = switch(cfg, ref)
+    for dev in cfg.get("devices", {}).values():
+        dev.pop("profile", None)
+    return name
+
+
+def edit(cfg, ref):
+    """Edit another profile in the settings page, without moving any pad: pads that followed the profile in use stay
+    on it. Returns its name."""
+    lp = ensure(cfg)
+    for dev in cfg.get("devices", {}).values():
+        dev.setdefault("profile", lp["active"])
+    name = switch(cfg, ref)
+    for dev in cfg.get("devices", {}).values():
+        if dev.get("profile") == lp["active"]:
+            dev.pop("profile")   # following the profile in use again: same thing, tidier
+    return name
+
+
+def switch_device(cfg, did, ref):
+    """Show a profile on one pad only. Returns its name."""
+    lp = ensure(cfg)
+    dev = cfg.get("devices", {}).get(did)
+    if dev is None:
+        raise ProfileError("That pad isn't set up yet.")
+    target = find(cfg, ref)
+    cur = view(cfg, did)["layout"]
+    size = (cur["cols"], cur["rows"])
+    if target["id"] == lp["active"]:
+        dev.pop("profile", None)
+        dev["layout"] = _fit(cfg["layouts"], dev.get("layout"), *size)
+        return target["name"]
+    dev["profile"] = target["id"]
+    saved = next(p for p in lp["list"] if p["id"] == target["id"])["saved"]
+    lays = saved["layouts"]
+    dl = saved.setdefault("device_layouts", {})
+    have = {lay["id"]: (lay["cols"], lay["rows"]) for lay in lays}
+    if have.get(dl.get(did)) != size:
+        same = next((lid for lid, sz in have.items() if sz == size), None)
+        if same is None and len(lays) < 8:   # no pages that size in that profile yet: start some from its main pages
+            from .fitlayout import starter_layout
+            from .migrate import new_id
+            used = {pg["id"] for c in [cfg["layouts"], lays] for lay in c for pg in lay["pages"]}
+            lay = starter_layout(lays, new_id(set(have) | {l["id"] for l in cfg["layouts"]}), dev.get("name") or "Pad", *size)
+            for pg in lay["pages"]:   # page ids must stay unique across profiles too
+                if pg["id"] in used:
+                    pg["id"] = new_id(used)
+                used.add(pg["id"])
+            lays.append(lay)
+            same = lay["id"]
+        dl[did] = same or lays[0]["id"]
+    if all(d.get("profile") == target["id"] for d in cfg["devices"].values()):
+        return switch_all(cfg, target["id"])   # every pad is on it now (e.g. there's only one pad): make it the one in use
+    return target["name"]
+
+
+def step_device(cfg, did, delta):
+    items = summary(cfg)
+    cur = device_profile(cfg, did)
+    i = next((n for n, p in enumerate(items) if p["id"] == cur), 0)
+    return switch_device(cfg, did, items[(i + delta) % len(items)]["id"])
+
+
 def step(cfg, delta):
     """Switch to the next (delta=1) or previous (-1) profile. Returns its name."""
     items = summary(cfg)
@@ -243,6 +359,9 @@ def delete(cfg, ref):
     if pid == lp["active"]:
         raise ProfileError("That profile is in use: switch to another one first.")
     lp["list"] = [p for p in lp["list"] if p["id"] != pid]
+    for dev in cfg.get("devices", {}).values():
+        if dev.get("profile") == pid:
+            dev.pop("profile")   # back to the profile in use
     lp["schedule"] = [s for s in lp.get("schedule", []) if s.get("profile") != pid]
 
 
@@ -257,25 +376,49 @@ def saved_data(cfg, ref=None):
 
 
 # ---- doing it in the running app ----------------------------------------------------------------------------
-def switch_now(app, ref):
-    """Switch profile in the running app (from a key, the phone, the schedule or the settings page)."""
+def switch_now(app, ref, device=None):
+    """Switch profile in the running app (from a key, the phone, the schedule or the settings page): on one pad when
+    `device` is given (a key switches the pad it's on), else on every pad."""
     box = {}
 
     def apply(cfg):
-        before = active(cfg)["id"]
-        box["name"] = switch(cfg, ref)
-        box["changed"] = active(cfg)["id"] != before
+        if device and device in cfg.get("devices", {}):
+            box["name"] = switch_device(cfg, device, ref)
+        else:
+            box["name"] = switch_all(cfg, ref)
     app.store.update(apply, snapshot=False)
-    if box.get("changed"):
-        LOG.info("profile: switched to %s", box["name"])
+    LOG.info("profile: %s now shows %s", device or "every pad", box["name"])
+    _tell_server(app, {"profile": find(app.store.get(), ref)["id"], "device": device})
     return box["name"]
 
 
-def step_now(app, delta):
+def step_now(app, delta, device=None):
     box = {}
-    app.store.update(lambda cfg: box.setdefault("name", step(cfg, delta)), snapshot=False)
-    LOG.info("profile: switched to %s", box["name"])
+
+    def apply(cfg):
+        if device and device in cfg.get("devices", {}):
+            box["name"] = step_device(cfg, device, delta)
+        else:
+            box["name"] = step(cfg, delta)
+            for dev in cfg.get("devices", {}).values():
+                dev.pop("profile", None)
+    app.store.update(apply, snapshot=False)
+    LOG.info("profile: %s now shows %s", device or "every pad", box["name"])
+    _tell_server(app, {"profile": find(app.store.get(), box["name"])["id"], "device": device})
     return box["name"]
+
+
+def _tell_server(app, body):
+    """A PC that follows a server: the switch must happen there too, or the next sync would undo it."""
+    f = getattr(app, "follower", None)
+    if f is None:
+        return
+    def send():
+        try:
+            f.client.call("/sync/profile", body, timeout=8)
+        except Exception as e:
+            LOG.warning("profile: couldn't tell the server: %s", e)
+    threading.Thread(target=send, daemon=True).start()
 
 
 def due(schedule, last, now):
@@ -331,7 +474,12 @@ class Scheduler:
         if not entry:
             return None
         try:
-            return switch_now(self.app, entry["profile"])
+            pads = [d for d in entry.get("pads") or [] if d in cfg.get("devices", {})]
+            if not pads:
+                return switch_now(self.app, entry["profile"])
+            for d in pads:
+                name = switch_now(self.app, entry["profile"], d)
+            return name
         except ValueError as e:
             LOG.warning("profile schedule: %s", e)
             return None
@@ -340,15 +488,19 @@ class Scheduler:
 def settings_api(app, body):
     """The settings page's profile buttons: {"do": "switch" | "add" | "rename" | "delete" | "move", ...}."""
     do = body.get("do")
-    if do == "switch":
+    if do == "switch":          # every pad
         return {"name": switch_now(app, body.get("profile"))}
+    if do == "pad":             # one pad
+        return {"name": switch_now(app, body.get("profile"), str(body.get("device") or "") or None)}
     box = {}
 
     def apply(cfg):
         if do == "add":
             box["id"] = add(cfg, str(body.get("name") or ""), "empty" if body.get("start") == "empty" else "copy")
             if body.get("use_now"):
-                switch(cfg, box["id"])
+                edit(cfg, box["id"])
+        elif do == "edit":       # edit another profile; pads stay where they are
+            box["name"] = edit(cfg, body.get("profile"))
         elif do == "rename":
             rename(cfg, body.get("profile"), body.get("name"))
         elif do == "delete":

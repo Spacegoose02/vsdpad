@@ -280,7 +280,8 @@ class Remote:
         """(signature, image or None) of a key as the pad would show it (without the M18 row nudge)."""
         lay, page = t["layout"], self._page(t)
         dn = self.app.daynight.state(cfg)
-        theme = page.get("theme") or dn["theme"] or cfg.get("theme", "modern")
+        base = t["runner"].view(cfg)["theme"] if t.get("runner") else cfg.get("theme", "modern")
+        theme = page.get("theme") or dn["theme"] or base
         key = page["keys"].get(str(slot))
         live = self.app.live_content(key)
         return self.app.renderer.render(theme, key, live, slot, lay["cols"], lay["rows"], 0, page.get("backdrop"))
@@ -292,6 +293,9 @@ class Remote:
         out = {"pads": [{"id": x["id"], "name": x["name"]} for x in ts], "profiles": layoutprofiles.summary(cfg), "pad": None}
         if t is None:
             return out
+        if t.get("runner") and t["id"] in cfg.get("devices", {}):   # each pad shows its own profile
+            mine = layoutprofiles.device_profile(cfg, t["id"])
+            out["profiles"] = [{**p, "active": p["id"] == mine} for p in out["profiles"]]
         lay, page = t["layout"], self._page(t)
         keys, specs = [], []
         for slot in range(1, lay["cols"] * lay["rows"] + 1):
@@ -449,7 +453,9 @@ class Remote:
                         remote.goto(str(body.get("pad", "")), body.get("page"))
                         return self._json({"ok": True})
                     if u.path == "/r/profile":
-                        return self._json({"ok": True, "name": layoutprofiles.switch_now(remote.app, body.get("profile"))})
+                        pad = str(body.get("pad") or "")   # the pad the phone shows; a phone-only pad switches them all
+                        pad = pad if pad in remote.app.store.get().get("devices", {}) and not body.get("all") else None
+                        return self._json({"ok": True, "name": layoutprofiles.switch_now(remote.app, body.get("profile"), pad)})
                     return self._json({"error": "not found"}, 404)
                 except LookupError as e:
                     self._json({"error": str(e)}, 404)

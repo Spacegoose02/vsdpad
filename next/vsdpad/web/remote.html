@@ -187,7 +187,7 @@ function header() {
       onclick: () => callJSON("/r/page", { pad: state.pad.id, page: pg.id }).then(poll).catch(() => {}) }, pg.name));
 }
 $("#pad").onchange = e => { PAD = e.target.value; store.set("vsdpad-remote-pad", PAD); grid = null; poll(); };
-$("#profile").onchange = e => callJSON("/r/profile", { profile: e.target.value }).then(poll).catch(err => alert(err.message));
+$("#profile").onchange = e => callJSON("/r/profile", { profile: e.target.value, pad: state.pad ? state.pad.id : "" }).then(poll).catch(err => alert(err.message));
 
 let busy = false, lastHead = "";
 async function poll() {

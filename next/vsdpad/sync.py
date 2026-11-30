@@ -16,6 +16,7 @@ Endpoints on the server, all behind HTTP Basic auth (any user name, the server p
   GET  /sync/file?root=&path=           -> bytes                        one picture / theme / icon pack file
   POST /sync/file   {"root", "path", "data"}                            (--upload-layout) send a file
   POST /sync/upload {"config"}                                          (--upload-layout) replace the layout
+  POST /sync/profile {"profile", "device"}                              a pad key switched profile (device: one pad)
 
 The link to the server is kept in data/sync.json ({"url", "password"}, the password protected like the other
 tokens), not in config.json, because config.json is replaced by the server's copy.
@@ -184,6 +185,7 @@ class Hub:
             agent["seen"], agent["address"] = time.monotonic(), address
             agent["status"] = {"devices": devices, "notes": [str(n)[:200] for n in status.get("notes") or []][:10],
                                "errors": [e for e in status.get("errors") or [] if isinstance(e, dict)][-5:]}
+        self._migrate(devices)
         from .devices.base import DeviceInfo
         for d in devices:   # a pad seen for the first time gets its pages, here on the server where you edit them
             try:
@@ -195,7 +197,51 @@ class Hub:
                                                   cols=cols, rows=rows, key_px=72, buttons=buttons))
             except Exception as e:
                 LOG.warning("couldn't add the pad %r from %s: %s", d.get("id"), address, e)
+        self._label(devices, agent_name_of(body))
         return {"ok": True}
+
+    def _migrate(self, devices):
+        """The first PC that reports its M18 under its own id (e.g. "m18-desktop") takes over the plain "m18"
+        entry from before, so that pad keeps its pages and settings."""
+        devs = self.app.store.get().get("devices", {})
+        moves = {}
+        for d in devices:
+            did = d["id"]
+            base = next((b for b in SHARED_IDS if did.startswith(b + "-")), None)
+            if base and did not in devs and base in devs and base not in moves \
+                    and not any(k.startswith(base + "-") for k in devs):
+                moves[base] = did
+        if not moves:
+            return
+
+        def apply(c):
+            for old, new in moves.items():
+                if old in c["devices"] and new not in c["devices"]:
+                    c["devices"][new] = c["devices"].pop(old)
+                    for p in (c.get("layout_profiles") or {}).get("list", []):   # and its place in saved profiles
+                        dl = (p.get("saved") or {}).get("device_layouts", {})
+                        if old in dl:
+                            dl[new] = dl.pop(old)
+        self.app.store.update(apply, snapshot=False)
+
+    def _label(self, devices, pc):
+        """Remember which PC each pad is on: the settings page groups pads by PC."""
+        devs = self.app.store.get().get("devices", {})
+        ids = [d["id"] for d in devices if d["id"] in devs and devs[d["id"]].get("pc") != pc]
+        if ids:
+            def apply(c):
+                for did in ids:
+                    if did in c["devices"]:
+                        c["devices"][did]["pc"] = pc
+            self.app.store.update(apply, snapshot=False)
+
+    def profile(self, body):
+        """A pad key on a PC switched profile: do it here too (the PC already did it on its copy)."""
+        from . import layoutprofiles
+        dev = body.get("device") if isinstance(body.get("device"), str) else None
+        if dev and dev not in self.app.store.get().get("devices", {}):
+            return {"ok": False, "error": "That pad isn't on the server yet."}   # not every pad: only that one meant
+        return {"ok": True, "name": layoutprofiles.switch_now(self.app, str(body.get("profile", "")), dev or None)}
 
     def send(self, device_id, command):
         """Queue a command for the PC that has this pad (or the PC seen last). False if no PC is connected."""
@@ -251,6 +297,10 @@ class Hub:
 
 
 # ---- PC side ----------------------------------------------------------------------------------------------
+def agent_name_of(body):
+    return str(body.get("agent") or "PC")[:64]
+
+
 def link_path(data_dir):
     return os.path.join(data_dir, LINK_FILE)
 
@@ -336,6 +386,25 @@ class Client:
 
 def agent_name():
     return (os.environ.get("COMPUTERNAME") or socket.gethostname() or "PC")[:64]
+
+
+SHARED_IDS = ("m18",)   # pads with no serial number: every PC's M18 would have the same id
+
+
+def pc_device_id(device_id, pc=None):
+    """The id a pad gets on a PC that follows a server: the M18 becomes e.g. "m18-desktop-1" (one per PC)."""
+    if device_id not in SHARED_IDS:
+        return device_id
+    slug = re.sub(r"[^a-z0-9]+", "-", (pc or agent_name()).lower()).strip("-")[:30] or "pc"
+    return f"{device_id}-{slug}"
+
+
+def _restart_shared_pads(app):
+    """Pads whose id depends on following a server pick up their new id (they reconnect in a moment)."""
+    for r in app.runners():
+        base = getattr(r.info, "base_id", r.info.id)
+        if base in SHARED_IDS:
+            r.stop()
 
 
 class Follower:
@@ -517,9 +586,11 @@ def connect(app, url, password, settings_server=None, upload=False):
     disconnect(app, forget=False)
     save_link(app.data_dir, url, password)
     f = Follower(app, client, settings_server)
+    app.follower = f
+    _rename_local(app, lambda did: pc_device_id(did))
+    _restart_shared_pads(app)
     if upload:
         f.upload_layout()
-    app.follower = f
     f.start()
     LOG.info("following the server at %s", url)
     return url
@@ -533,4 +604,18 @@ def disconnect(app, forget=True):
     if forget:
         remove_link(app.data_dir)
         if f:
+            pc = pc_device_id(SHARED_IDS[0])
+            _rename_local(app, lambda did: SHARED_IDS[0] if did == pc else did)   # this PC's M18 is just "m18" again
+            _restart_shared_pads(app)
             LOG.info("stopped following %s", f.url)
+
+
+def _rename_local(app, fn):
+    """Rename device entries in this PC's own copy (keeps their settings when a pad's id changes)."""
+    cfg = app.store.get()
+    moves = {did: fn(did) for did in cfg.get("devices", {}) if fn(did) != did and fn(did) not in cfg["devices"]}
+    if moves:
+        def apply(c):
+            for old, new in moves.items():
+                c["devices"][new] = c["devices"].pop(old)
+        app.store.update(apply, snapshot=False)

@@ -71,15 +71,23 @@ class Profiles:
 
     def tick(self):
         cfg = self.app.store.get()
-        prof = cfg.get("profiles", {})
-        if not prof.get("enabled", True) or not prof.get("rules"):
+        runners = self.app.runners_snapshot()
+        rules = {}   # each pad follows the app rules of the profile it shows
+        for dev_id, runner in runners:
+            try:
+                prof = runner.view(cfg)["rules"] or {}
+            except Exception:
+                prof = cfg.get("profiles", {})
+            if prof.get("enabled", True) and prof.get("rules"):
+                rules[dev_id] = prof["rules"]
+        if not rules:
             return
         fg = self.probe()
         if fg is None or fg == self._last:
             return
         self._last = fg
-        rule = match(prof["rules"], *fg)
-        for dev_id, runner in self.app.runners_snapshot():
+        for dev_id, runner in runners:
+            rule = match(rules[dev_id], *fg) if dev_id in rules else None
             nav = runner.nav
             if rule and rule["page"] in nav.ids:
                 active = self._active.get(dev_id)

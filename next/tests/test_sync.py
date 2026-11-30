@@ -223,33 +223,36 @@ class TestSync(unittest.TestCase):
         self.assertEqual((s["mode"], s["managed_by"]), ("follower", self.url))
 
     def test_4_pads_and_presses(self):
+        M = sync.pc_device_id("m18")   # this PC's M18 (another PC's M18 gets a different id)
+        self.assertNotEqual(M, "m18")
         f = self.follower()
         f.poll_once(wait=0)
         self.pc_app.start()
-        self.assertTrue(wait(lambda: self.pc_app.runner("m18") and self.pc_app.runner("m18").connected))
+        self.assertTrue(wait(lambda: self.pc_app.runner(M) and self.pc_app.runner(M).connected))
         threading.Thread(target=f._status_loop, daemon=True).start()
         # the server shows the PC's pad
-        self.assertTrue(wait(lambda: any(d["id"] == "m18" for d in self.server_app.status()["devices"])))
+        self.assertTrue(wait(lambda: any(d["id"] == M for d in self.server_app.status()["devices"])))
         st = self.server_app.status()
         self.assertTrue(st["server"])
         self.assertEqual(st["agents"][0]["name"], f.name)
         self.assertNotIn("No PC is connected", " ".join(st["notes"]))
-        self.assertIn("m18", self.server_app.store.get()["devices"])          # and gave it pages
+        self.assertIn(M, self.server_app.store.get()["devices"])          # and gave it pages
+        self.assertTrue(wait(lambda: self.server_app.store.get()["devices"][M].get("pc") == f.name))   # on this PC
 
         # going to a page in the server's settings page moves the pad on the PC
         self.server_app.store.update(lambda c: c["layouts"][0]["pages"].append({"id": "psync2", "name": "Two", "folder": False, "keys": {}}))
         f.poll_once(wait=0)
-        st, r, _ = self.req("POST", "/api/goto", {"device": "m18", "layout": "main", "page": "psync2"},
+        st, r, _ = self.req("POST", "/api/goto", {"device": M, "layout": "main", "page": "psync2"},
                             headers={"X-VSDPad-Token": self.srv.token})
         self.assertEqual(st, 200, r)
         f.poll_once(wait=0)
-        self.assertTrue(wait(lambda: self.pc_app.runner("m18").nav.current_id == "psync2"))
-        st, r, _ = self.req("POST", "/api/run", {"device": "m18", "layout": "main",
+        self.assertTrue(wait(lambda: self.pc_app.runner(M).nav.current_id == "psync2"))
+        st, r, _ = self.req("POST", "/api/run", {"device": M, "layout": "main",
                                                  "steps": [{"plugin": "pages", "action": "home", "params": {}}]},
                             headers={"X-VSDPad-Token": self.srv.token})
         self.assertEqual((st, r.get("sent")), (200, True), r)
         f.poll_once(wait=0)
-        self.assertTrue(wait(lambda: self.pc_app.runner("m18").nav.current_id == "pmain01"))
+        self.assertTrue(wait(lambda: self.pc_app.runner(M).nav.current_id == "pmain01"))
 
     def test_5_upload_layout(self):
         f = self.follower()
@@ -313,6 +316,75 @@ class TestSync(unittest.TestCase):
         with open(path, "rb") as f:
             self.assertEqual(f.read(), blob)
         self.assertEqual(sum(1 for c in gh_calls if "assets" in c), 1)   # GitHub asked once
+
+    # ---- several PCs, each pad on its own profile ----
+    def test_7_ids_for_each_pc(self):
+        self.assertEqual(sync.pc_device_id("m18", "Wife's PC!"), "m18-wife-s-pc")
+        self.assertEqual(sync.pc_device_id("sd-AB12", "Wife's PC"), "sd-AB12")   # Stream Decks have a serial already
+        self.assertLessEqual(len(sync.pc_device_id("m18", "x" * 64)), 40)
+        # a server that had one PC's M18 as plain "m18" hands that entry (and its pages) to the first PC that reports
+        d = os.path.join(self.tmp, "old-server")
+        cfg = migrate.default_config()
+        cfg["devices"]["m18"]["brightness"] = 42
+        write_cfg(d, cfg)
+        app = App(d, fake_devices=[])
+        hub = sync.Hub(app)
+        pad = {"id": "m18-desk", "cols": 5, "rows": 3, "model": "VSD M18"}
+        hub.report({"agent": "DESK", "status": {"devices": [pad]}})
+        devs = app.store.get()["devices"]
+        self.assertNotIn("m18", devs)
+        self.assertEqual((devs["m18-desk"]["brightness"], devs["m18-desk"]["pc"]), (42, "DESK"))
+        hub.report({"agent": "LAPTOP", "status": {"devices": [dict(pad, id="m18-laptop")]}})
+        devs = app.store.get()["devices"]
+        self.assertEqual((devs["m18-desk"]["pc"], devs["m18-laptop"]["pc"]), ("DESK", "LAPTOP"))
+        self.assertNotIn("brightness", devs["m18-laptop"])
+
+    def test_8_profile_for_one_pad(self):
+        from vsdpad import layoutprofiles as lp
+        app = self.server_app
+        hub = app.hub
+        hub.report({"agent": "WIFE-PC", "status": {"devices": [{"id": "m18-wife-pc", "cols": 5, "rows": 3}]}})
+        hub.report({"agent": "KIDS-PC", "status": {"devices": [{"id": "sd-KIDS1", "cols": 3, "rows": 2}]}})
+        app.store.update(lambda c: lp.add(c, "Gaming", "empty"), snapshot=False)
+        # a key on the wife's PC switches only her pad, and the PC tells the server
+        st, r, _ = self.req("POST", "/sync/profile", {"profile": "Gaming", "device": "m18-wife-pc"})
+        self.assertEqual((st, r["name"]), (200, "Gaming"), r)
+        cfg = app.store.get()
+        gaming = lp.find(cfg, "Gaming")["id"]
+        self.assertEqual(lp.device_profile(cfg, "m18-wife-pc"), gaming)
+        self.assertEqual(lp.active(cfg)["name"], "Main")                       # everything else stays put
+        self.assertNotEqual(lp.device_profile(cfg, "sd-KIDS1"), gaming)
+        self.assertEqual(lp.view(cfg, "m18-wife-pc")["name"], "Gaming")
+        self.assertEqual(lp.view(cfg, "sd-KIDS1")["name"], "Main")
+        # the settings page can pick a profile for one pad, edit another profile without moving pads, or move all
+        lp.settings_api(app, {"do": "pad", "device": "sd-KIDS1", "profile": "Gaming"})
+        cfg = app.store.get()
+        self.assertEqual((lp.view(cfg, "sd-KIDS1")["name"], lp.active(cfg)["name"]), ("Gaming", "Main"))
+        lay = lp.view(cfg, "sd-KIDS1")["layout"]
+        self.assertEqual((lay["cols"], lay["rows"]), (3, 2))                 # pages that fit the small pad
+        lp.settings_api(app, {"do": "edit", "profile": "Gaming"})
+        cfg = app.store.get()
+        self.assertEqual(lp.active(cfg)["name"], "Gaming")
+        self.assertEqual({did: lp.view(cfg, did)["name"] for did in ("m18-wife-pc", "sd-KIDS1")},
+                         {"m18-wife-pc": "Gaming", "sd-KIDS1": "Gaming"})
+        others = [did for did in cfg["devices"] if did not in ("m18-wife-pc", "sd-KIDS1")]
+        self.assertTrue(others and all(lp.view(cfg, did)["name"] == "Main" for did in others))
+        lp.settings_api(app, {"do": "switch", "profile": "Main"})                # every pad
+        cfg = app.store.get()
+        self.assertTrue(all(lp.view(cfg, did)["name"] == "Main" for did in cfg["devices"]))
+        self.assertFalse(any("profile" in dv for dv in cfg["devices"].values()))
+        # a schedule entry can be for some pads only
+        import datetime as dt
+        now = dt.datetime.now().astimezone()
+        app.store.update(lambda c: c["layout_profiles"].__setitem__("schedule", [
+            {"profile": gaming, "at": (now + dt.timedelta(minutes=1)).strftime("%H:%M"), "pads": ["sd-KIDS1"]}]))
+        sch = lp.Scheduler(app, clock=lambda: now)
+        sch.clock = lambda: now + dt.timedelta(minutes=2)
+        sch.tick()
+        cfg = app.store.get()
+        self.assertEqual((lp.view(cfg, "sd-KIDS1")["name"], lp.view(cfg, "m18-wife-pc")["name"]), ("Gaming", "Main"))
+        app.store.update(lambda c: c["layout_profiles"].__setitem__("schedule", []))
+        lp.switch_now(app, "main")
 
 
 if __name__ == "__main__":
