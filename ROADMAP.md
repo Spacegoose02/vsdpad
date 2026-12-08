@@ -1,66 +1,44 @@
 # Roadmap
 
-VSD Pad 2 lives in `next/` (see `next/HANDOFF.md`). The 1.x roadmap (R1–R13) is in git history; most of it shipped in 2.0.
+VSD Pad 2 lives in `next/` (see `next/HANDOFF.md`). Releases come from the `revamp-v2` branch: every push there builds
+the installer and publishes an update that installed copies pick up by themselves.
 Sizes: **S** = under a day, **M** = a few days, **L** = a week or more.
 
-## Done in 2.0
+## Done
 
-Backup/restore + undo history (R2), live keys (R3), app-based page switching (R4), Steam launcher (R5), pictures on keys
-and theme import/export (part of R6), multi-step keys with hold and double-press (R7), timers (R8), dim when idle
-(part of R9), duplicate/reorder pages and copy/paste keys (part of R11), DPAPI secrets and a settings-API token (part of R12),
-Elgato Stream Deck support (R13), **Wavelength** plugin (now playing + controls via the Hub).
+- **2.0**: rewrite with Stream Deck support (Original v2, MK.2, XL, Neo, Mini, the + keys), live keys, hold / double-press,
+  multi-step keys and macros, undo and history, app-based page switching, Steam folder, pictures and animated GIFs,
+  dim when idle, DPAPI-encrypted secrets.
+- **Looks**: 28 themes in categories, per-page themes, a photo across a page, day/night brightness and theme, icon packs
+  (outline, filled, bold, duotone, neon, pixel, My apps) with a searchable picker and zip import.
+- **Plugins**: Home Assistant (instant updates over its websocket), Hue, Wavelength, SUB/WAVE, OBS, Windows Now playing,
+  notifications, stats, weather, timers, CPU/RAM, the raccoon mascot.
+- **Everyday use**: profiles (by key, phone, or schedule; each pad its own), phone/tablet remote, sharing packs,
+  Start with Windows, one-click installer, auto-update.
+- **Server**: runs on Unraid/Docker; any number of PCs follow it, and it hands them app updates.
+- **2.1 polish** (this round):
+  - Page flips about 30x faster: the next/previous pages and folders are drawn and encoded ahead of time.
+  - The live-key loop sleeps until something is due instead of waking 5 times a second.
+  - Tray menu: switch page, profile, brightness and theme; *Pads off* until any key is pressed.
+  - Settings page: fits phones and narrow windows; Save glows and the tab title shows ● while edits aren't saved.
+  - **Stream Deck +**: dials (turn left / press / turn right), touch-strip taps and swipes as buttons; the strip shows
+    each dial's icon, label and live value. New pads start with Volume, Pages, Brightness and Music dials.
+  - **Ready-made pages**: Streaming (with your OBS scenes), Music, Smart home (your HA / Hue lights), Desk, Discord.
+  - **Discord** mute / deafen keys with the real state (your own Discord app, one Connect click).
+  - **Calendar**: next event from a private .ics address (Google, Outlook, iCloud), with repeats and time zones.
+  - Safety net: browser tests for the settings page and the full check suite on Linux run on every push.
 
-## 1. Prove it on the real hardware (S) — first
+## Next
 
-- **Pad connection drop (was R1).** Still happens: 2026-11-07 the M18 vanished from USB ~7 min after connecting and came back
-  20 s later on its own. 2.0 recovers cleanly and logs what it was doing, how long since the last press / keep-alive / draw,
-  and how long the pad was gone. Next: test with USB selective suspend off; 2-hour idle soak; if it persists, try other keep-alive
-  intervals. Done when a 2-hour soak has no drop, or the cause is written down.
-- **Stream Deck first run.** Driver is written from the public protocol, untested. Check: image orientation per model, key order,
-  brightness, presses. Owner files: `next/vsdpad/devices/streamdeck.py`.
-- **Windows-only paths**: typing text, app switching, CPU/RAM keys, Steam folder, DPAPI. Quick manual checklist.
-
-## 2. Start with Windows + installer (M)
-
-- A **Start with Windows** switch in Settings (creates/removes the Startup shortcut), so nobody edits shortcuts by hand.
-- Then a PyInstaller one-file build / installer so Python isn't needed. Crash reports only to `data/vsdpad.log`.
-
-## 3. Music: Wavelength first (S/M)
-
-- Done: Wavelength plugin (Hub's Home Assistant API): now playing key, play/pause/next/previous/volume/seek, any device.
-- Next: "Continue there" key (hand the queue to another device), a cover-art key if the Hub ever exposes art safely.
-- **Windows "Now playing"** (any app via the Windows media session) as a fallback for players other than Wavelength.
-  Replaces the old Spotify item: no OAuth, works for every player.
-- **SUB/WAVE plugin** (station controller API, admin login stored encrypted): skip song, "switch show now" override keys
-  (for N minutes or until the next scheduled show) + "back to schedule", like song, jingles / sound effects / DJ says /
-  DJ skills / refresh playlist, fixed song request. Live keys: on air (song + show), current show, listeners, liked.
-
-## 4. OBS (M)
-
-OBS WebSocket plugin: keys that show and toggle recording / streaming / mute and switch scenes, lit while live.
-
-## 5. Faster smart-home state (S/M)
-
-Home Assistant websocket instead of polling every 5 s, so light/switch keys change instantly.
-
-## 6. Visual extras (M/L)
-
-- **More themes**: scene themes (Synthwave sunset, Deep space, Forest at night, Ocean depths) and clean themes
-  (Midnight, Terminal green, Retro 8-bit, High contrast).
-- **Icon packs**: bundled open-licence icon sets (outline / filled / pixel) tinted to the theme's colours, a searchable
-  icon picker in settings, a theme can choose its default pack, import your own pack (PNG/SVG zip) like themes.
-- Animated GIF keys (~5 fps, paused off-page), slice one photo across all keys, per-folder theme,
-time-of-day / sunset brightness and theme (rest of R9).
-
-## 7. Safety net (S)
-
-Back the git repo up to a private GitHub repo; run `next\tests\run_all.py` in CI; Playwright tests for the settings page.
+1. **Try the 2.1 hardware bits (S).** The Stream Deck + dial and touch-strip protocol is written from the public
+   protocol and tested with pretend pads only: check dial direction, strip taps per quarter, and the strip picture.
+2. **Strip preview in the settings page (S).** Show the Stream Deck + touch strip under the dials, like key previews.
+3. **Per-dial live values on the strip (S).** E.g. Wavelength volume or a Home Assistant light's brightness as a bar,
+   using the dial's press key's live content (works today if you set live content on that key; make it one click).
+4. **More ready-made pages (S)**: Gaming (Steam folder, Discord, screenshot), SUB/WAVE DJ page.
+5. **User plugin folder + plugin docs (M).** Drop a `.py` into `data/plugins/`; a short guide to the plugin contract.
 
 ## Later / maybe
 
-Discord mute/deafen (needs a Discord app approval), Google Calendar next event (OAuth), Stream Deck Mini and the Plus dials,
-user plugin folder + plugin docs, tray menu (page / brightness / theme).
-
-## Dropped
-
-Light mode for the settings page, update checker (single-user app, no release channel), Spotify (covered by Wavelength + Windows now playing).
+Google Calendar with sign-in (the .ics address covers it without OAuth), Spotify (covered by Windows Now playing),
+light mode for the settings page.

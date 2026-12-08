@@ -29,3 +29,6 @@ next/data/
 next/build/
 # Build number written by the GitHub build (vsdpad/updater.py)
 next/vsdpad/_build.py
+
+# Browser tests
+node_modules/

@@ -31,7 +31,12 @@ To go back to the old app: Quit the new one from its tray icon and start the old
 - **Profiles**: whole sets of pages (e.g. Work, Gaming, Streaming). Switch with a key, from your phone, or at set times.
 - **Phone or tablet remote**: your phone shows the pad's keys and presses them, over your home Wi-Fi. Off until you switch it on.
 - **Sharing packs**: one `.vsdpack` file with a profile's pages plus the pictures, themes and icon packs they use.
-- Only keys that change are redrawn (no flicker), a held key can't keep repeating after the pad drops,
+- **Ready-made pages**: Keys tab → **✦ Ready-made page** adds a Streaming, Music, Smart home, Desk or Discord page that
+  already works (your OBS scenes and Home Assistant / Hue lights are filled in).
+- **Stream Deck +**: the dials and touch strip get actions like the M18's round buttons; the strip shows what each dial does.
+- **Discord** mute / deafen keys and a **next calendar event** key (Plugins tab has the set-up steps).
+- **Tray menu**: right-click the tray icon to switch page, profile, brightness or theme, or turn the pads off until a key is pressed.
+- Only keys that change are redrawn (no flicker), pages you're likely to open next are drawn ahead of time, a held key can't keep repeating after the pad drops,
   and the Home Assistant token / Hue key are encrypted for your Windows account.
 
 ## Profiles
