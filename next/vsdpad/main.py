@@ -98,21 +98,24 @@ def log_crashes(log):
         "crash in thread %s", a.thread.name if a.thread else "?", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
 
 
-def tray_icon(url, on_quit):
+def tray_icon(app, url, on_quit, stop):
     try:
         import pystray
     except ImportError:
         return None
     import webbrowser
+    from . import tray
     img = app_icon(64)
+    holder = {}
 
-    def quit_app(icon, item):
+    def quit_app():
         on_quit()
-        icon.stop()
+        holder["icon"].stop()
 
-    menu = pystray.Menu(pystray.MenuItem("Open settings", lambda i, it: webbrowser.open(url), default=True),
-                        pystray.MenuItem("Quit", quit_app))
-    return pystray.Icon("vsdpad", img, "VSD Pad", menu)
+    menu = tray.pystray_menu(pystray, lambda: tray.menu_model(app, lambda: webbrowser.open(url), quit_app))
+    icon = holder["icon"] = pystray.Icon("vsdpad", img, "VSD Pad", menu)
+    tray.keep_fresh(icon, stop)
+    return icon
 
 
 def check(app):
@@ -260,7 +263,7 @@ def main(argv=None):
     if a.server:   # docker stop / Ctrl+C
         import signal
         signal.signal(signal.SIGTERM, lambda *_: quit_all())
-    icon = None if (a.no_tray or a.server) else tray_icon(url, quit_all)
+    icon = None if (a.no_tray or a.server) else tray_icon(app, url, quit_all, stop)
     try:
         if icon:
             threading.Thread(target=lambda: (stop.wait(), icon.stop()), daemon=True).start()

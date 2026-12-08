@@ -146,6 +146,11 @@ class DeviceRunner(threading.Thread):
         self.last_input = time.monotonic()
         if pressed:
             self.last_press, self.press_seq = button, self.press_seq + 1
+            if self.app.sleeping:  # pads off: the first press turns them back on, and does nothing else
+                self.app.set_sleeping(False)
+                self.dimmed = False
+                self._wake_swallow = button
+                return
             if self.dimmed:  # the first press only wakes the pad
                 self.dimmed = False
                 self._wake_swallow = button
@@ -185,8 +190,9 @@ class DeviceRunner(threading.Thread):
         if self.cfg is None:
             self.cfg = store.get()
         dn = self.app.daynight.state(self.cfg)
-        tick = int(now * ANIM_FPS) if self.animating and not self.dimmed else None  # animations pause while dimmed
-        versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick)
+        tick = int(now * ANIM_FPS) if self.animating and not self.dimmed and not self.app.sleeping else None  # animations pause while dimmed
+        versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick,
+                    self.app.sleeping)
         if versions == self.seen and not force:
             return False
         if self.seen is None or versions[0] != self.seen[0]:
@@ -195,7 +201,8 @@ class DeviceRunner(threading.Thread):
             self.cfg = store.get()
             self.nav.configure(self.layout()["pages"])
             dn = self.app.daynight.state(self.cfg)
-            versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick)
+            versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick,
+                        self.app.sleeping)
         if self.seen is None or self.seen[:2] != versions[:2]:
             self.app.live.wake()   # other keys on screen now: fetch their live content right away
         self.seen = versions
@@ -205,6 +212,8 @@ class DeviceRunner(threading.Thread):
             bright = cfg.get("brightness", 80) if dn["brightness"] is None else dn["brightness"]
         if self.dimmed:
             bright = min(bright, cfg.get("idle", {}).get("dim_to", 10))
+        if self.app.sleeping:
+            bright = 0
         if bright != self.brightness:
             self.dev.set_brightness(bright)
             self.brightness = bright
@@ -286,7 +295,7 @@ class DeviceRunner(threading.Thread):
                 "connected": self.connected, "status": "connected" if self.connected else ("reconnecting" if shown else "disconnected"),
                 "cols": self.info.cols, "rows": self.info.rows, "buttons": self.info.buttons, "layout": lay["id"],
                 "page": self.nav.current, "page_id": self.nav.current_id, "last_press": self.last_press,
-                "press_seq": self.press_seq, "dimmed": self.dimmed, "profile": view["profile"], "profile_name": view["name"]}
+                "press_seq": self.press_seq, "dimmed": self.dimmed or self.app.sleeping, "profile": view["profile"], "profile_name": view["name"]}
 
 
 class App:
@@ -315,6 +324,7 @@ class App:
         self._lost = {}                   # device id -> when it went missing (for the log)
         self.hub = None                   # sync.Hub when this is the server (run.py --server)
         self.follower = None              # sync.Follower when this PC follows a server (run.py --connect)
+        self.sleeping = False             # "Pads off" from the tray: screens dark until a key is pressed
         self._prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prefetch")
         self._prefetch_pending = set()
 
@@ -393,6 +403,11 @@ class App:
         except Exception:
             return True
         return any(i.id == info.id for i in infos)
+
+    def set_sleeping(self, on):
+        """Turn every pad's screen off (on=True); the next press on any pad turns them back on."""
+        self.sleeping = bool(on)
+        LOG.info("pads %s", "off" if on else "on")
 
     def prefetch(self, runner):
         """Queue runner.prefetch() once (a burst of flips doesn't pile up work)."""
