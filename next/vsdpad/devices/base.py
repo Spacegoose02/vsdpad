@@ -3,7 +3,10 @@
 Slots are 1-based, left to right, top to bottom (slot 1 = top-left key). Plain buttons (the M18's round
 buttons, the Neo's touch points) have ids above the key count and no screen.
 """
+import collections, threading
 from dataclasses import dataclass, field
+
+ENCODE_CACHE = 160   # encoded key images kept per device (a few pages' worth), so flipping back is instant
 
 
 @dataclass
@@ -28,6 +31,32 @@ class Device:
 
     def __init__(self, info):
         self.info = info
+        self._enc_cache, self._enc_lock = collections.OrderedDict(), threading.Lock()
+
+    def _encode(self, img):
+        """The bytes the device wants for one key image. Drivers that encode override this."""
+        return img
+
+    def encoded(self, img, *variant):
+        """_encode(img) through a small cache. Rendered images come from the renderer's cache, so the same object
+        means the same picture; we keep a reference so its id can't be reused while cached."""
+        cache = self._enc_cache
+        k = (id(img),) + variant
+        with self._enc_lock:
+            hit = cache.get(k)
+            if hit is not None and hit[0] is img:
+                cache.move_to_end(k)
+                return hit[1]
+        data = self._encode(img)
+        with self._enc_lock:
+            cache[k] = (img, data)
+            while len(cache) > ENCODE_CACHE:
+                cache.popitem(last=False)
+        return data
+
+    def prepare(self, img):
+        """Encode ahead of time (page prefetch), so set_key only has to send."""
+        self.encoded(img)
 
     def open(self): ...
     def close(self): ...

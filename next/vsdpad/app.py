@@ -1,5 +1,6 @@
 """The running app: finds devices, keeps each one drawn and responsive, runs actions, live keys and app rules."""
 import collections, dataclasses, os, re, threading, time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import devices as devmod
 from .actions import Context, Gestures
@@ -15,10 +16,12 @@ from .render import ANIM_FPS, Renderer, black
 from .schema import ID_RE, layout as find_layout
 from .store import Store
 
+BLACK = black()        # one shared empty key (drivers only read it), so its encoding is cached like any other
 KEEPALIVE_S = 5
 ERROR_FLASH_S = 2.5    # a key whose action failed shows a warning this long
 SCAN_S = 2
-STATUS_GRACE_S = 5     # a quick reconnect doesn't show "disconnected" in the settings page
+STATUS_GRACE_S = 5
+PREFETCH_PAGES = 6     # pages drawn ahead of time after a flip (next, previous, folders opened from this page)     # a quick reconnect doesn't show "disconnected" in the settings page
 IMAGE_RE_LOCAL = re.compile(r"^[0-9a-f]{16,64}\.(png|jpg|jpeg|gif|webp)$")
 
 
@@ -45,6 +48,7 @@ class DeviceRunner(threading.Thread):
         self.ever_connected = False
         self._wake_swallow = None
         self.doing, self.connected_at, self.last_ping, self.last_draw = "opening", 0, 0, 0
+        self._prefetched = None   # (config, nav) versions the neighbour pages were prepared for
         self.animating = False    # the page on show has an animated picture: redraw ANIM_FPS times a second
 
     # ---- config views ---------------------------------------------------------------------
@@ -192,6 +196,8 @@ class DeviceRunner(threading.Thread):
             self.nav.configure(self.layout()["pages"])
             dn = self.app.daynight.state(self.cfg)
             versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick)
+        if self.seen is None or self.seen[:2] != versions[:2]:
+            self.app.live.wake()   # other keys on screen now: fetch their live content right away
         self.seen = versions
         cfg, dcfg, view = self.cfg, self.dcfg(), self.view()
         bright = dcfg.get("brightness")  # a pad's own brightness wins; then day/night; then the normal one
@@ -205,10 +211,28 @@ class DeviceRunner(threading.Thread):
         if getattr(self.dev, "rotation", None) is not None:
             self.dev.rotation = dcfg.get("rotation", 0)
         page = self.page()
+        changed = False
+        animating = False
+        for slot, key, sig, img, anim in self._page_images(page, view, dcfg, dn, flashing, now):
+            animating = animating or anim
+            if self.sent.get(slot) != sig:
+                self.dev.set_key(slot, img if img is not None else BLACK)
+                self.sent[slot] = sig
+                changed = True
+        self.animating = animating
+        if changed:
+            self.dev.flush()
+            self.last_draw = time.monotonic()
+        if (self.app.store.version, self.nav.version) != self._prefetched:   # a flip or an edit: prepare the neighbours
+            self._prefetched = (self.app.store.version, self.nav.version)
+            self.app.prefetch(self)
+        return changed
+
+    def _page_images(self, page, view, dcfg, dn, flashing=(), now=None):
+        """(slot, key, signature, image, animated) for every key of a page, as this pad would show it."""
         theme = page.get("theme") or dn["theme"] or view["theme"]  # a page's own theme wins
         backdrop = page.get("backdrop")
         offsets = dcfg.get("row_offset", [])
-        changed = False
         animating = False
         for slot in range(1, self.info.key_count + 1):
             key = page["keys"].get(str(slot))
@@ -223,16 +247,36 @@ class DeviceRunner(threading.Thread):
                 animating = True
             sig, img = self.app.renderer.render(theme, key, lv, slot, self.info.cols, self.info.rows, dy, backdrop,
                                                 now if animating else None)
-            sig = f"{sig}|{dcfg.get('rotation', 0)}"
-            if self.sent.get(slot) != sig:
-                self.dev.set_key(slot, img if img is not None else black())
-                self.sent[slot] = sig
-                changed = True
-        self.animating = animating
-        if changed:
-            self.dev.flush()
-            self.last_draw = time.monotonic()
-        return changed
+            yield slot, key, f"{sig}|{dcfg.get('rotation', 0)}", img, animating
+
+    def prefetch(self):
+        """Draw and encode the pages a press would most likely open next (next/previous page, folders on this page),
+        so the flip only has to send pictures. Runs on the app's prefetch thread."""
+        if not self.connected or self.dev is None:
+            return
+        try:
+            cfg = self.cfg or self.app.store.get()
+            view, dcfg, dn = self.view(cfg), self.dcfg(cfg), self.app.daynight.state(cfg)
+            pages = view["layout"]["pages"]
+            cur = min(self.nav.current, len(pages) - 1)
+            want = [(cur + 1) % len(pages), (cur - 1) % len(pages)]
+            ids = [p["id"] for p in pages]
+            for k in pages[cur]["keys"].values():
+                for st in (k or {}).get("tap") or []:
+                    target = (st.get("params") or {}).get("page")
+                    if st.get("plugin") == "pages" and target in ids:
+                        want.append(ids.index(target))
+            seen = {cur}
+            for i in want:
+                if i in seen or len(seen) > PREFETCH_PAGES:
+                    continue
+                seen.add(i)
+                for _slot, _key, _sig, img, _anim in self._page_images(pages[i], view, dcfg, dn):
+                    if self.stop_event.is_set() or not self.connected:
+                        return
+                    self.dev.prepare(img if img is not None else BLACK)
+        except Exception:
+            LOG.debug("prefetch", exc_info=True)
 
     def status(self):
         view = self.view()
@@ -271,6 +315,8 @@ class App:
         self._lost = {}                   # device id -> when it went missing (for the log)
         self.hub = None                   # sync.Hub when this is the server (run.py --server)
         self.follower = None              # sync.Follower when this PC follows a server (run.py --connect)
+        self._prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prefetch")
+        self._prefetch_pending = set()
 
     # ---- lifecycle ------------------------------------------------------------------------
     def start(self):
@@ -286,6 +332,7 @@ class App:
         self.profiles.stop()
         self.profile_schedule.stop()
         self.remote.stop()
+        self._prefetch_pool.shutdown(wait=False, cancel_futures=True)
         for r in self.runners():
             r.stop()
         for r in self.runners():
@@ -346,6 +393,22 @@ class App:
         except Exception:
             return True
         return any(i.id == info.id for i in infos)
+
+    def prefetch(self, runner):
+        """Queue runner.prefetch() once (a burst of flips doesn't pile up work)."""
+        with self._lock:
+            if runner.info.id in self._prefetch_pending or self._stop.is_set():
+                return
+            self._prefetch_pending.add(runner.info.id)
+
+        def job():
+            with self._lock:
+                self._prefetch_pending.discard(runner.info.id)
+            runner.prefetch()
+        try:
+            self._prefetch_pool.submit(job)
+        except RuntimeError:   # shutting down
+            pass
 
     def runner_finished(self, runner):
         with self._lock:
@@ -426,6 +489,7 @@ class App:
     def watch_preview(self, specs):
         """Live specs the settings page is looking at (so previews update even with no pad connected)."""
         self._preview_live = list(specs)[:40]
+        self.live.wake()
 
     def live_content(self, key, sample_fallback=False):
         if not key or not key.get("live"):

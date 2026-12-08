@@ -84,8 +84,14 @@ class M18(Device):
     def keepalive(self):
         self.cmd(b"CONNECT")
 
+    def _encode(self, img):
+        return encode(img, self.rotation, self.info.key_px)
+
+    def encoded(self, img, *variant):
+        return super().encoded(img, self.rotation, *variant)   # a rotated picture is a different picture
+
     def set_key(self, slot, img):
-        j = encode(img, self.rotation, self.info.key_px)
+        j = self.encoded(img)
         self._send(b"CRT\x00\x00BAT\x00\x00" + len(j).to_bytes(2, "big") + bytes([image_index(slot)]))
         self._send(j)
 

@@ -122,8 +122,11 @@ class StreamDeck(Device):
     def clear(self):
         self._feature(0x03, 0x02)
 
+    def _encode(self, img):
+        return encode(img, self.info.key_px, self.flip)
+
     def set_key(self, slot, img):
-        for rep in image_reports(slot - 1, encode(img, self.info.key_px, self.flip)):
+        for rep in image_reports(slot - 1, self.encoded(img)):
             if self.d.write(rep) < 0:
                 raise OSError("write failed")
 
@@ -204,8 +207,11 @@ class StreamDeckMini(StreamDeck):
     def clear(self):
         self._feature(0x0B, 0x63)
 
+    def _encode(self, img):
+        return mini_encode(img, self.info.key_px)
+
     def set_key(self, slot, img):
-        for rep in mini_image_reports(slot - 1, mini_encode(img, self.info.key_px)):
+        for rep in mini_image_reports(slot - 1, self.encoded(img)):
             if self.d.write(rep) < 0:
                 raise OSError("write failed")
 
