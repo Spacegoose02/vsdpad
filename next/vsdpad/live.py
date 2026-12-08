@@ -10,6 +10,7 @@ from .actions import Context
 from .log import LOG
 
 ERROR_RETRY = 15
+IDLE_WAIT = 1.0        # longest sleep between checks; a page flip, an edit or a plugin push wakes the loop sooner
 IMAGE_REF_RE = re.compile(r"^[a-z]{2,10}:[A-Za-z0-9_.-]{1,96}$")
 
 
@@ -25,6 +26,11 @@ class LiveEngine:
         self.version = 0
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="live")
         self._stop = threading.Event()
+        self._wake = threading.Event()
+
+    def wake(self):
+        """Visible keys may have changed (page flip, edit, settings page): check now instead of at the next tick."""
+        self._wake.set()
 
     def get(self, live):
         """Latest content for a live spec, or None if not fetched yet."""
@@ -42,34 +48,48 @@ class LiveEngine:
             for sid in list(self._due):
                 if json.loads(sid).get("p") == plugin_id:
                     self._due[sid] = 0
+        self._wake.set()
 
     def start(self):
         threading.Thread(target=self._loop, name="live", daemon=True).start()
 
     def stop(self):
         self._stop.set()
+        self._wake.set()
         self._pool.shutdown(wait=False)
 
     def _loop(self):
-        while not self._stop.wait(0.2):
+        while not self._stop.is_set():
+            wait = IDLE_WAIT
             try:
-                self.tick()
+                nxt = self.tick()
+                if nxt is not None:
+                    wait = min(IDLE_WAIT, max(0.05, nxt - time.monotonic()))
             except Exception:
                 LOG.exception("live keys loop")
+            self._wake.wait(wait)
+            self._wake.clear()
 
     def tick(self, now=None, wait=False):
-        """Start refreshes that are due. wait=True runs them inline (tests)."""
+        """Start refreshes that are due; return when the next one is due (None: nothing on screen is live).
+        wait=True runs them inline (tests)."""
         now = time.monotonic() if now is None else now
+        nxt = None
         for live in self.app.visible_live_specs():
             sid = spec_id(live)
             with self._lock:
-                if sid in self._inflight or now < self._due.get(sid, 0):
+                if sid in self._inflight:
+                    continue
+                due = self._due.get(sid, 0)
+                if now < due:
+                    nxt = due if nxt is None else min(nxt, due)
                     continue
                 self._inflight.add(sid)
             if wait:
                 self._refresh(sid, live)
             else:
                 self._pool.submit(self._refresh, sid, live)
+        return nxt
 
     def _refresh(self, sid, live):
         plugin = self.app.plugins.get(live.get("plugin"))
@@ -96,6 +116,7 @@ class LiveEngine:
                 if result is not None and self._results.get(sid) != result:
                     self._results[sid] = result
                     self.version += 1
+            self._wake.set()   # plan the next sleep with this key's new due time
 
 
 def clean(r):

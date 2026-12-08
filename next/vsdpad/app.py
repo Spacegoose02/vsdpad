@@ -1,5 +1,6 @@
 """The running app: finds devices, keeps each one drawn and responsive, runs actions, live keys and app rules."""
-import collections, dataclasses, os, re, threading, time
+import collections, dataclasses, json, os, re, threading, time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import devices as devmod
 from .actions import Context, Gestures
@@ -15,11 +16,34 @@ from .render import ANIM_FPS, Renderer, black
 from .schema import ID_RE, layout as find_layout
 from .store import Store
 
+BLACK = black()        # one shared empty key (drivers only read it), so its encoding is cached like any other
 KEEPALIVE_S = 5
 ERROR_FLASH_S = 2.5    # a key whose action failed shows a warning this long
 SCAN_S = 2
-STATUS_GRACE_S = 5     # a quick reconnect doesn't show "disconnected" in the settings page
+STATUS_GRACE_S = 5
+PREFETCH_PAGES = 6     # pages drawn ahead of time after a flip (next, previous, folders opened from this page)     # a quick reconnect doesn't show "disconnected" in the settings page
 IMAGE_RE_LOCAL = re.compile(r"^[0-9a-f]{16,64}\.(png|jpg|jpeg|gif|webp)$")
+
+
+def dial_defaults():
+    """What the Stream Deck + dials do out of the box: volume, pages, brightness, music; swipes flip pages."""
+    from .devices.streamdeck import PLUS_LEFT, PLUS_PUSH, PLUS_RIGHT, PLUS_SWIPE_LEFT, PLUS_SWIPE_RIGHT
+    step = lambda plugin, action, **params: [{"plugin": plugin, "action": action, "params": params}]  # noqa: E731
+    dials = [("Volume", "theme:speaker-high", [90, 140, 255], step("system", "media", key="vol_down"), step("system", "media", key="mute"),
+              step("system", "media", key="vol_up")),
+             ("Pages", "theme:list", [255, 170, 40], step("pages", "previous"), step("pages", "home"), step("pages", "next")),
+             ("Brightness", "theme:sun", [255, 210, 80], step("pages", "brightness", step=-10), step("pages", "brightness_set", value=80),
+              step("pages", "brightness", step=10)),
+             ("Music", "theme:music-notes", [91, 214, 138], step("system", "media", key="prev"), step("system", "media", key="play"),
+              step("system", "media", key="next"))]
+    out = {}
+    for i, (label, icon, color, left, press, right) in enumerate(dials):
+        out[str(PLUS_LEFT + i)] = {"label": label + " -", "tap": left}
+        out[str(PLUS_PUSH + i)] = {"label": label, "icon": icon, "color": color, "tap": press}
+        out[str(PLUS_RIGHT + i)] = {"label": label + " +", "tap": right}
+    out[str(PLUS_SWIPE_LEFT)] = {"label": "Previous page", "tap": step("pages", "previous")}
+    out[str(PLUS_SWIPE_RIGHT)] = {"label": "Next page", "tap": step("pages", "next")}
+    return out
 
 
 class DeviceRunner(threading.Thread):
@@ -45,6 +69,7 @@ class DeviceRunner(threading.Thread):
         self.ever_connected = False
         self._wake_swallow = None
         self.doing, self.connected_at, self.last_ping, self.last_draw = "opening", 0, 0, 0
+        self._prefetched = None   # (config, nav) versions the neighbour pages were prepared for
         self.animating = False    # the page on show has an animated picture: redraw ANIM_FPS times a second
 
     # ---- config views ---------------------------------------------------------------------
@@ -142,6 +167,11 @@ class DeviceRunner(threading.Thread):
         self.last_input = time.monotonic()
         if pressed:
             self.last_press, self.press_seq = button, self.press_seq + 1
+            if self.app.sleeping:  # pads off: the first press turns them back on, and does nothing else
+                self.app.set_sleeping(False)
+                self.dimmed = False
+                self._wake_swallow = button
+                return
             if self.dimmed:  # the first press only wakes the pad
                 self.dimmed = False
                 self._wake_swallow = button
@@ -181,8 +211,9 @@ class DeviceRunner(threading.Thread):
         if self.cfg is None:
             self.cfg = store.get()
         dn = self.app.daynight.state(self.cfg)
-        tick = int(now * ANIM_FPS) if self.animating and not self.dimmed else None  # animations pause while dimmed
-        versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick)
+        tick = int(now * ANIM_FPS) if self.animating and not self.dimmed and not self.app.sleeping else None  # animations pause while dimmed
+        versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick,
+                    self.app.sleeping)
         if versions == self.seen and not force:
             return False
         if self.seen is None or versions[0] != self.seen[0]:
@@ -191,7 +222,10 @@ class DeviceRunner(threading.Thread):
             self.cfg = store.get()
             self.nav.configure(self.layout()["pages"])
             dn = self.app.daynight.state(self.cfg)
-            versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick)
+            versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick,
+                        self.app.sleeping)
+        if self.seen is None or self.seen[:2] != versions[:2]:
+            self.app.live.wake()   # other keys on screen now: fetch their live content right away
         self.seen = versions
         cfg, dcfg, view = self.cfg, self.dcfg(), self.view()
         bright = dcfg.get("brightness")  # a pad's own brightness wins; then day/night; then the normal one
@@ -199,16 +233,59 @@ class DeviceRunner(threading.Thread):
             bright = cfg.get("brightness", 80) if dn["brightness"] is None else dn["brightness"]
         if self.dimmed:
             bright = min(bright, cfg.get("idle", {}).get("dim_to", 10))
+        if self.app.sleeping:
+            bright = 0
         if bright != self.brightness:
             self.dev.set_brightness(bright)
             self.brightness = bright
         if getattr(self.dev, "rotation", None) is not None:
             self.dev.rotation = dcfg.get("rotation", 0)
         page = self.page()
+        changed = False
+        animating = False
+        for slot, key, sig, img, anim in self._page_images(page, view, dcfg, dn, flashing, now):
+            animating = animating or anim
+            if self.sent.get(slot) != sig:
+                self.dev.set_key(slot, img if img is not None else BLACK)
+                self.sent[slot] = sig
+                changed = True
+        self.animating = animating
+        if self.info.strip:
+            changed = self._draw_strip(view, dn, page) or changed
+        if changed:
+            self.dev.flush()
+            self.last_draw = time.monotonic()
+        if (self.app.store.version, self.nav.version) != self._prefetched:   # a flip or an edit: prepare the neighbours
+            self._prefetched = (self.app.store.version, self.nav.version)
+            self.app.prefetch(self)
+        return changed
+
+    def strip_sections(self, view=None):
+        """(key, live) per dial for the touch strip: the dial's press key, else its turn or strip-tap key."""
+        from .devices.streamdeck import PLUS_DIALS, PLUS_LEFT, PLUS_PUSH, PLUS_RIGHT, PLUS_TOUCH
+        buttons = (view or self.view())["layout"].get("buttons", {})
+        out = []
+        for i in range(PLUS_DIALS):
+            keys = [buttons.get(str(b + i)) for b in (PLUS_PUSH, PLUS_RIGHT, PLUS_LEFT, PLUS_TOUCH)]
+            key = next((k for k in keys if k and (k.get("label") or k.get("icon") or k.get("live"))), None)
+            out.append((key, self.app.live_content(key)))
+        return out
+
+    def _draw_strip(self, view, dn, page):
+        theme = page.get("theme") or dn["theme"] or view["theme"]
+        sections = self.strip_sections(view)
+        sig = json.dumps([theme, sections], sort_keys=True, default=str)
+        if self.sent.get("strip") == sig:
+            return False
+        self.dev.set_strip(self.app.renderer.strip(theme, sections, self.info.strip))
+        self.sent["strip"] = sig
+        return True
+
+    def _page_images(self, page, view, dcfg, dn, flashing=(), now=None):
+        """(slot, key, signature, image, animated) for every key of a page, as this pad would show it."""
         theme = page.get("theme") or dn["theme"] or view["theme"]  # a page's own theme wins
         backdrop = page.get("backdrop")
         offsets = dcfg.get("row_offset", [])
-        changed = False
         animating = False
         for slot in range(1, self.info.key_count + 1):
             key = page["keys"].get(str(slot))
@@ -223,16 +300,36 @@ class DeviceRunner(threading.Thread):
                 animating = True
             sig, img = self.app.renderer.render(theme, key, lv, slot, self.info.cols, self.info.rows, dy, backdrop,
                                                 now if animating else None)
-            sig = f"{sig}|{dcfg.get('rotation', 0)}"
-            if self.sent.get(slot) != sig:
-                self.dev.set_key(slot, img if img is not None else black())
-                self.sent[slot] = sig
-                changed = True
-        self.animating = animating
-        if changed:
-            self.dev.flush()
-            self.last_draw = time.monotonic()
-        return changed
+            yield slot, key, f"{sig}|{dcfg.get('rotation', 0)}", img, animating
+
+    def prefetch(self):
+        """Draw and encode the pages a press would most likely open next (next/previous page, folders on this page),
+        so the flip only has to send pictures. Runs on the app's prefetch thread."""
+        if not self.connected or self.dev is None:
+            return
+        try:
+            cfg = self.cfg or self.app.store.get()
+            view, dcfg, dn = self.view(cfg), self.dcfg(cfg), self.app.daynight.state(cfg)
+            pages = view["layout"]["pages"]
+            cur = min(self.nav.current, len(pages) - 1)
+            want = [(cur + 1) % len(pages), (cur - 1) % len(pages)]
+            ids = [p["id"] for p in pages]
+            for k in pages[cur]["keys"].values():
+                for st in (k or {}).get("tap") or []:
+                    target = (st.get("params") or {}).get("page")
+                    if st.get("plugin") == "pages" and target in ids:
+                        want.append(ids.index(target))
+            seen = {cur}
+            for i in want:
+                if i in seen or len(seen) > PREFETCH_PAGES:
+                    continue
+                seen.add(i)
+                for _slot, _key, _sig, img, _anim in self._page_images(pages[i], view, dcfg, dn):
+                    if self.stop_event.is_set() or not self.connected:
+                        return
+                    self.dev.prepare(img if img is not None else BLACK)
+        except Exception:
+            LOG.debug("prefetch", exc_info=True)
 
     def status(self):
         view = self.view()
@@ -240,9 +337,10 @@ class DeviceRunner(threading.Thread):
         shown = self.connected or (time.monotonic() - self.disconnected_at) < STATUS_GRACE_S
         return {"id": self.info.id, "model": self.info.model, "name": self.dcfg().get("name", self.info.model),
                 "connected": self.connected, "status": "connected" if self.connected else ("reconnecting" if shown else "disconnected"),
-                "cols": self.info.cols, "rows": self.info.rows, "buttons": self.info.buttons, "layout": lay["id"],
+                "cols": self.info.cols, "rows": self.info.rows, "buttons": self.info.buttons,
+                "button_names": {str(k): v for k, v in self.info.button_names.items()}, "strip": list(self.info.strip), "layout": lay["id"],
                 "page": self.nav.current, "page_id": self.nav.current_id, "last_press": self.last_press,
-                "press_seq": self.press_seq, "dimmed": self.dimmed, "profile": view["profile"], "profile_name": view["name"]}
+                "press_seq": self.press_seq, "dimmed": self.dimmed or self.app.sleeping, "profile": view["profile"], "profile_name": view["name"]}
 
 
 class App:
@@ -271,6 +369,9 @@ class App:
         self._lost = {}                   # device id -> when it went missing (for the log)
         self.hub = None                   # sync.Hub when this is the server (run.py --server)
         self.follower = None              # sync.Follower when this PC follows a server (run.py --connect)
+        self.sleeping = False             # "Pads off" from the tray: screens dark until a key is pressed
+        self._prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prefetch")
+        self._prefetch_pending = set()
 
     # ---- lifecycle ------------------------------------------------------------------------
     def start(self):
@@ -286,6 +387,7 @@ class App:
         self.profiles.stop()
         self.profile_schedule.stop()
         self.remote.stop()
+        self._prefetch_pool.shutdown(wait=False, cancel_futures=True)
         for r in self.runners():
             r.stop()
         for r in self.runners():
@@ -347,6 +449,27 @@ class App:
             return True
         return any(i.id == info.id for i in infos)
 
+    def set_sleeping(self, on):
+        """Turn every pad's screen off (on=True); the next press on any pad turns them back on."""
+        self.sleeping = bool(on)
+        LOG.info("pads %s", "off" if on else "on")
+
+    def prefetch(self, runner):
+        """Queue runner.prefetch() once (a burst of flips doesn't pile up work)."""
+        with self._lock:
+            if runner.info.id in self._prefetch_pending or self._stop.is_set():
+                return
+            self._prefetch_pending.add(runner.info.id)
+
+        def job():
+            with self._lock:
+                self._prefetch_pending.discard(runner.info.id)
+            runner.prefetch()
+        try:
+            self._prefetch_pool.submit(job)
+        except RuntimeError:   # shutting down
+            pass
+
     def runner_finished(self, runner):
         with self._lock:
             if self._runners.get(runner.info.id) is runner:
@@ -385,6 +508,8 @@ class App:
                 from .fitlayout import starter_layout
                 lay = starter_layout(cfg["layouts"], lid, info.model, info.cols, info.rows)
                 cfg["layouts"].append(lay)
+            if info.strip and not any(str(b) in lay.get("buttons", {}) for b in info.buttons):
+                lay.setdefault("buttons", {}).update(dial_defaults())
             entry = {"name": info.model, "layout": lay["id"], "rotation": 0, "row_offset": [0] * info.rows}
             if info.buttons:
                 entry["button_order"] = list(info.buttons)
@@ -419,6 +544,8 @@ class App:
             except Exception:
                 continue
             out.extend(k["live"] for k in keys if isinstance(k, dict) and k.get("live"))
+            if r.info.strip:   # dials show their live content on the touch strip
+                out.extend(k["live"] for k, _ in r.strip_sections() if k and k.get("live"))
         out.extend(getattr(self, "_preview_live", []))
         out.extend(self.remote.live_specs if self.remote.running else [])
         return out
@@ -426,6 +553,7 @@ class App:
     def watch_preview(self, specs):
         """Live specs the settings page is looking at (so previews update even with no pad connected)."""
         self._preview_live = list(specs)[:40]
+        self.live.wake()
 
     def live_content(self, key, sample_fallback=False):
         if not key or not key.get("live"):

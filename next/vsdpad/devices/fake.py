@@ -4,8 +4,9 @@ import threading
 from .base import Device, DeviceInfo
 
 
-def info_for(cols=5, rows=3, buttons=(37, 48, 49), id="fake", model="Simulated pad"):
-    return DeviceInfo(id=id, kind="fake", model=model, cols=cols, rows=rows, key_px=72, buttons=list(buttons))
+def info_for(cols=5, rows=3, buttons=(37, 48, 49), id="fake", model="Simulated pad", button_names=None, strip=()):
+    return DeviceInfo(id=id, kind="fake", model=model, cols=cols, rows=rows, key_px=72, buttons=list(buttons),
+                      button_names=dict(button_names or {}), strip=tuple(strip))
 
 
 class FakeDevice(Device):
@@ -16,6 +17,7 @@ class FakeDevice(Device):
         self._events, self._lock = [], threading.Lock()
         self.fail_next = None  # set to an exception to simulate an unplug
         self.opened = False
+        self.strip_image = None
 
     def open(self):
         self.opened = True
@@ -40,6 +42,10 @@ class FakeDevice(Device):
         self.images[slot] = img.copy()
         self.sent += 1
         self.log.append(slot)
+
+    def set_strip(self, img):
+        self._check()
+        self.strip_image = img.copy()
 
     def flush(self):
         self.flushes += 1

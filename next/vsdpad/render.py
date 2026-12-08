@@ -355,6 +355,45 @@ class Renderer:
             self._cache[sig] = img
         return sig, img
 
+    def strip(self, theme_id, sections, size=(800, 100)):
+        """The Stream Deck + touch strip: one section per dial, each its key's icon plus label and live text.
+        sections: [(key or None, live or None)]."""
+        w, h = size
+        out = Image.new("RGB", size, (0, 0, 0))
+        d = ImageDraw.Draw(out)
+        part = w // max(1, len(sections))
+        for i, (key, live) in enumerate(sections):
+            x0 = i * part
+            if i:
+                d.line((x0, 12, x0, h - 12), fill=(60, 62, 72), width=2)
+            if not key:
+                continue
+            live = live or {}
+            icon_key = {k: v for k, v in key.items() if k != "label"}
+            tile = h - 12
+            if icon_key.get("icon") or icon_key.get("image") or live.get("icon"):
+                _, img = self.render(theme_id, icon_key, {k: v for k, v in live.items() if k not in ("label", "text", "sub")},
+                                     1, 1, 1)
+                if img is not None:
+                    out.paste(img.resize((tile, tile), Image.LANCZOS), (x0 + 6, 6))
+                tx = x0 + tile + 14
+            else:
+                tx = x0 + 14
+            maxw = x0 + part - tx - 8
+            label = live.get("label") or key.get("label") or ""
+            text = live.get("text") or ""
+            color = tuple(live.get("color") or key.get("color") or (235, 235, 240))
+            if label:
+                d.text((tx, h * (0.34 if text else 0.5)), label, fill=(235, 235, 240),
+                       font=fit_font(label, 26, 12, maxw, TEXT_FONTS), anchor="lm")
+            if text:
+                d.text((tx, h * 0.68), text, fill=color, font=fit_font(text, 34, 14, maxw, TEXT_FONTS), anchor="lm")
+            p = live.get("progress")
+            if isinstance(p, (int, float)):
+                d.rounded_rectangle((tx, h - 14, x0 + part - 10, h - 9), 2, fill=(50, 52, 60))
+                d.rounded_rectangle((tx, h - 14, tx + max(4, (x0 + part - 10 - tx) * min(1, p)), h - 9), 2, fill=color)
+        return out
+
     def grid(self, theme_id, keys, cols, rows, live=None, offsets=(), tile=108, gap=12, backdrop=None):
         """Preview of a whole page."""
         out = Image.new("RGB", (cols * tile + (cols - 1) * gap, rows * tile + (rows - 1) * gap), (8, 8, 10))

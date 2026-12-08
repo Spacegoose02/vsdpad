@@ -19,6 +19,7 @@ class Pages(Plugin):
             {"key": "step", "label": "Change (%)", "kind": "number", "default": 10, "help": "e.g. 10 or -10"}]},
         "brightness_set": {"label": "Set brightness", "params": [
             {"key": "value", "label": "Brightness (%)", "kind": "number", "default": 80}]},
+        "sleep": {"label": "Turn the pads off (any key wakes them)", "params": []},
     }
 
     def run(self, action, params, ctx):
@@ -28,6 +29,9 @@ class Pages(Plugin):
                 new = cur + int(params.get("step", 10)) if action == "brightness" else int(params.get("value", 80))
                 cfg["brightness"] = max(0, min(100, new))
             ctx.app.store.update(apply, snapshot=False)
+            return
+        if action == "sleep":
+            ctx.app.set_sleeping(True)
             return
         nav = ctx.nav
         if nav is None:

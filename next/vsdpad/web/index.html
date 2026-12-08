@@ -119,6 +119,7 @@
                        display: flex; align-items: center; justify-content: center; }
   .ipick-grid button:hover, .ipick-grid button:focus-visible { border-color: var(--accent); outline: none; }
   .ipick-grid button.cur { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+  .tpl-grid { overflow-y: auto; padding: 12px 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
   .ico { display: inline-block; width: 40px; height: 40px; flex: none; }
   .ico.small { width: 22px; height: 22px; vertical-align: middle; }
   .ipick-foot { padding: 10px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -126,6 +127,20 @@
   .iconfield { display: flex; gap: 8px; align-items: center; }
   .iconfield .ico-box { width: 44px; height: 38px; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center; justify-content: center; background: var(--bg); flex: none; }
   .pcgroup { grid-column: 1 / -1; margin: 10px 0 -4px; display: flex; gap: 8px; align-items: center; }
+  #save .unsaved { display: none; } #save.dirty .unsaved { display: inline; }
+  #save.dirty { box-shadow: 0 0 0 3px rgba(255,170,40,.25); }
+  /* narrow windows, tablets and phones: nothing runs off the right edge */
+  .keys-layout > * { min-width: 0; }
+  .tabchip { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+  @media (max-width: 900px) { .keys-layout { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 640px) {
+    header { padding: 10px 12px; gap: 8px; } nav { padding: 6px 8px 0; } main { padding: 14px 12px 80px; }
+    .row { flex-wrap: wrap; } .row > * { min-width: 140px; } .row > .fit { min-width: 0; }
+    .grid { gap: 6px; padding: 8px; }
+    .cards, .two { grid-template-columns: minmax(0, 1fr); }
+    .panel { padding: 14px; }
+    #save, #undo { flex: 1; }
+  }
 </style>
 </head>
 <body>
@@ -133,7 +148,7 @@
   <h1>VSD <span>Pad</span></h1>
   <div id="devpills"></div>
   <button id="undo" class="btn" title="Undo the last save">Undo save</button>
-  <button id="save" class="btn primary" disabled>Save &amp; apply</button>
+  <button id="save" class="btn primary" disabled title="Save &amp; apply (Ctrl+S)">Save &amp; apply<span class="unsaved"> ●</span></button>
 </header>
 <nav id="tabs">
   <button data-tab="keys" class="active">Keys</button>
@@ -342,7 +357,11 @@ const plugin = id => S.plugins.find(p => p.id === id);
 const allPages = () => C().layouts.flatMap(l => l.pages.map((p, i) => ({ ...p, layout: l, index: i })));
 const devicesOn = lid => Object.entries(C().devices || {}).filter(([, d]) => d.layout === lid);
 const liveDev = id => (S.status.devices || []).find(d => d.id === id);
-function markDirty() { dirty = true; $("#save").disabled = false; }
+function setDirty(on) {   // the Save button glows and the tab title gets a dot while there are unsaved edits
+  dirty = on; $("#save").disabled = !on; $("#save").classList.toggle("dirty", on);
+  document.title = (on ? "● " : "") + "VSD Pad";
+}
+function markDirty() { setDirty(true); }
 function isBlank(k) { return !k || (!k.icon && !k.label && !k.image && !k.live); }
 const pageTheme = () => page().theme || C().theme || "modern";   // a page can have its own theme
 const themed = () => pageTheme() !== "modern" || !!page().backdrop;
@@ -458,7 +477,8 @@ function pageBar() {
     onclick: () => { P = i; sel = 1; render(); } }, tabLabel(p, i), shownOn(p.id) ? h("span", { class: "dot", title: "A pad is showing this" }, "●") : null)));
   const full = allPages().length >= 30;
   bar.append(h("button", { class: "tabchip add", disabled: full, onclick: () => addPage(false) }, "+ Page"),
-             h("button", { class: "tabchip add", disabled: full, onclick: () => addPage(true) }, "+ Folder"));
+             h("button", { class: "tabchip add", disabled: full, onclick: () => addPage(true) }, "+ Folder"),
+             h("button", { class: "tabchip add", disabled: full, title: "Add a whole page that already works: Streaming, Music, Smart home…", onclick: openTemplates }, "✦ Ready-made page"));
   const name = h("input", { value: cur.name, maxlength: 24, "aria-label": "Page name",
     oninput: e => { cur.name = e.target.value; markDirty(); const t = $(`.tabchip[data-page="${cur.id}"]`); if (t) t.firstChild.textContent = tabLabel(cur, P); } });
   const tools = h("div", { class: "row", style: "margin-bottom:10px" },
@@ -502,6 +522,31 @@ function addPage(folder) {
   const p = { id: newId(), name: (folder ? "Folder " : "Page ") + n, folder, keys: {} };
   if (folder) p.keys[1] = backKey();
   pages.push(p); P = pages.length - 1; sel = 1; markDirty(); render();
+}
+function openTemplates() {
+  const close = () => { back.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  const add = async t => {
+    try {
+      const used = allPages().map(p => p.id);
+      const r = await api("/api/template", { id: t.id, cols: lay().cols, rows: lay().rows, used_ids: used });
+      lay().pages.push(r.page); P = lay().pages.length - 1; sel = 1; previewCache.clear(); markDirty(); close(); render();
+      toast(`Added the ${r.page.name} page. Change any key, then Save & apply.`);
+    } catch (e) { toast(e.message, true); }
+  };
+  const cards = (S.templates || []).map(t => h("div", { class: "panel card", style: "padding:14px" },
+    h("h2", { style: "font-size:15px;margin:0 0 6px" }, t.name),
+    h("p", { style: "margin:0 0 10px;font-size:13.5px" }, t.description),
+    t.note ? h("p", { class: "hint warn", style: "margin:0 0 10px" }, t.note) : null,
+    h("button", { class: "btn small" + (t.note ? "" : " primary"), onclick: () => add(t) }, "Add this page")));
+  const back = h("div", { class: "ipick-back", onclick: e => { if (e.target === back) close(); } },
+    h("div", { class: "ipick", role: "dialog", "aria-label": "Ready-made pages", style: "width:min(720px,100%)" },
+      h("div", { class: "ipick-head" }, h("div", { class: "top" }, h("h2", {}, "Ready-made pages"),
+        h("button", { class: "btn small", onclick: close }, "Close")),
+        h("div", { class: "hint", style: "margin:0" }, `Fills a new page for this ${lay().cols}×${lay().rows} pad with keys that already work. Your scenes and lights are filled in when the plugin is set up.`)),
+      h("div", { class: "tpl-grid" }, cards)));
+  document.addEventListener("keydown", onKey);
+  document.body.append(back);
 }
 function movePage(d) {
   const pages = lay().pages, j = P + d;
@@ -552,14 +597,21 @@ function buttonIds() {   // the plain (screenless) buttons of the devices that u
   }
   return ids;
 }
+function buttonName(id) {   // "Dial 1: turn left" etc. for pads whose buttons have names (Stream Deck +)
+  for (const [did] of devicesOn(lay().id)) { const n = ((liveDev(did) || {}).button_names || {})[id]; if (n) return n; }
+  return "";
+}
+const buttonGlyph = n => /turn left/.test(n) ? "↺" : /turn right/.test(n) ? "↻" : /press/.test(n) ? "◉" : /swipe left/.test(n) ? "⇠" : /swipe right/.test(n) ? "⇢" : /tap/.test(n) ? "▭" : "●";
 function buttonRow() {
   const ids = buttonIds(); if (!ids.length) return null;
   return h("div", { class: "panel", style: "margin-top:12px;padding:12px" },
-    h("div", { class: "hint", style: "margin:0 0 6px;text-align:center" }, "Buttons (the same on every page)"),
+    h("div", { class: "hint", style: "margin:0 0 6px;text-align:center" }, buttonIds().some(buttonName) ? "Dials, touch strip and buttons (the same on every page; the strip shows each dial's label)" : "Buttons (the same on every page)"),
     h("div", { class: "btnrow" }, ids.map((id, i) => {
       const k = (lay().buttons || {})[id] || {};
-      return h("button", { class: "rbtn" + (sel === id ? " sel" : ""), "data-slot": id, onclick: () => select(id), ondblclick: () => tryKey(id) },
-        h("span", { style: "font-size:18px;color:var(--accent)" }, "●"), h("span", {}, k.label || "Button " + (i + 1)));
+      const named = buttonName(id);
+      return h("button", { class: "rbtn" + (sel === id ? " sel" : ""), "data-slot": id, onclick: () => select(id), ondblclick: () => tryKey(id),
+                           title: named || "" },
+        h("span", { style: "font-size:18px;color:var(--accent)" }, buttonGlyph(named)), h("span", {}, k.label || named || "Button " + (i + 1)));
     })));
 }
 function select(n) { sel = n; document.querySelectorAll(".key.sel,.rbtn.sel").forEach(e => e.classList.remove("sel"));
@@ -585,10 +637,13 @@ function renderEditor() {
   const set = (f, v) => { if (v === "" || v === false || v == null) delete key[f]; else key[f] = v; changed(); };
   if (btn) {
     const pos = buttonIds().indexOf(n) + 1;
-    ed.append(h("h2", {}, `Button ${pos}`), h("div", { class: "hint", style: "margin:-6px 0 12px" },
-      "These buttons have no screen and do the same thing on every page. Tip: Pages & pad → Next / Previous page."));
-    ed.append(h("label", { class: "f" }, h("span", {}, "Name (only shown here)"), h("input", { value: key.label || "", maxlength: 24, oninput: e => set("label", e.target.value) })));
-    ed.append(identifyButton(pos - 1));
+    const named = buttonName(n);
+    ed.append(h("h2", {}, named || `Button ${pos}`), h("div", { class: "hint", style: "margin:-6px 0 12px" },
+      named && /^Dial|^Strip/.test(named)
+        ? "Runs on every page. Each click of a turn runs the action once (e.g. Volume up / down). The touch strip shows the label and icon of each dial's press key, or its turn key, with any live content."
+        : "These buttons have no screen and do the same thing on every page. Tip: Pages & pad → Next / Previous page."));
+    ed.append(h("label", { class: "f" }, h("span", {}, named ? "Label (shown on the touch strip)" : "Name (only shown here)"), h("input", { value: key.label || "", maxlength: 24, oninput: e => set("label", e.target.value) })));
+    if (named) ed.append(ipField(key, set), liveField(key, changed)); else ed.append(identifyButton(pos - 1));
   } else {
     const r = Math.floor((n - 1) / lay().cols) + 1, c = (n - 1) % lay().cols + 1;
     ed.append(h("h2", {}, `Key ${n}`, h("span", { class: "hint", style: "font-weight:400;margin-left:8px" }, `row ${r}, column ${c}`)));
@@ -1037,12 +1092,12 @@ function renderSettings(m) {
   items.forEach(it => hist.append(h("tr", {}, h("td", {}, new Date(it.time * 1000).toLocaleString()),
     h("td", { style: "text-align:right" }, h("button", { class: "btn small", onclick: async () => {
       if (!confirm("Go back to the layout saved before " + new Date(it.time * 1000).toLocaleString() + "?\n\nYour current layout is kept in this list too.")) return;
-      try { await api("/api/history/restore", { id: it.id }); dirty = false; $("#save").disabled = true; toast("Restored"); await load(); } catch (e) { toast(e.message, true); } } }, "Restore")))));
+      try { await api("/api/history/restore", { id: it.id }); setDirty(false); toast("Restored"); await load(); } catch (e) { toast(e.message, true); } } }, "Restore")))));
   const file = h("input", { type: "file", accept: ".json", style: "display:none", onchange: async e => {
     const f = e.target.files[0]; if (!f) return;
     try { const data = JSON.parse(await f.text());
       if (!confirm("Replace your whole layout with this file?\n\nYour current one is kept in the history below.")) return;
-      await api("/api/import", { data }); dirty = false; $("#save").disabled = true; toast("Layout restored from file"); await load(); }
+      await api("/api/import", { data }); setDirty(false); toast("Layout restored from file"); await load(); }
     catch (err) { toast(err instanceof SyntaxError ? "That file isn't a layout file." : err.message, true); } } });
   const withSecrets = h("input", { type: "checkbox" });
   const backup = h("div", { class: "panel" }, h("h2", {}, "Backup & restore"),
@@ -1331,14 +1386,14 @@ async function saveAll() {
   try {
     const cfg = clone(C()); delete cfg.plugins;
     await api("/api/config", { config: cfg });
-    dirty = false; $("#save").disabled = true; toast("Saved — the pad is updated");
+    setDirty(false); toast("Saved — the pad is updated");
     const fresh = await api("/api/state"); S = fresh; return true;
   } catch (e) { toast(e.message, true); return false; }
 }
 $("#save").onclick = async () => { if (await saveAll()) render(); };
 $("#undo").onclick = async () => {
   if (dirty && !confirm("Throw away your unsaved changes and undo the last save?")) return;
-  try { await api("/api/undo", {}); dirty = false; $("#save").disabled = true; previewCache.clear(); toast("Undone"); await load(); }
+  try { await api("/api/undo", {}); setDirty(false); previewCache.clear(); toast("Undone"); await load(); }
   catch (e) { toast(e.message, true); }
 };
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });

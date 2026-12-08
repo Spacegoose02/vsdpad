@@ -20,14 +20,18 @@ vsdpad/web/remote.html phone page;  qr.py  tiny QR maker for the pairing link
 vsdpad/sync.py         server mode (run.py --server, Docker/Unraid: ../Dockerfile, ../docker/, ../unraid/) + the PC that follows it
                        (--connect): long-poll /sync/poll for config + changed files, /sync/status reports pads, presses forwarded
 vsdpad/sharepack.py    .vsdpack export/import (profile + images + theme zips + icon pack zips; never plugin settings)
-vsdpad/render.py       216 px key renderer (modern + wallpaper themes, pictures, live text/progress/on-off), signature cache
+vsdpad/render.py       216 px key renderer (modern + wallpaper themes, pictures, live text/progress/on-off), signature cache; Stream Deck + strip
+vsdpad/templates.py    ready-made pages (Streaming, Music, Smart home, Desk, Discord) built for a grid size
+vsdpad/tray.py         tray menu as data (menu_model, testable) + the pystray adapter; "Pads off" is App.sleeping
 vsdpad/updater.py      installed app updates: from the linked VSD Pad server (sync.py link) or GitHub releases; installer starts after quit
 vsdpad/update_mirror.py  server side: /sync/updates/latest + /sync/updates/asset/<name>, cached GitHub installers
 vsdpad/themes_io.py    safe theme .zip import/export;  themes/  cyberpunk, nuclear
 vsdpad/server.py       127.0.0.1 settings API (Host/Origin checks + per-run token header)
 vsdpad/web/index.html  settings UI (vanilla JS, no build, no external requests)
-vsdpad/plugins/        system, pages, homeassistant, hue, clock, timer, sysinfo, weather (Open-Meteo), steam
-tests/                 test_core.py, test_plugins.py (mock HA/Hue), test_server.py, run_all.py
+vsdpad/plugins/        system, pages, homeassistant, hue, clock, timer, sysinfo, weather (Open-Meteo), steam, obs, discord (local RPC),
+                       calendar_feed (.ics), wavelength, subwave, nowplaying, notify, stats, macro, raccoon
+tests/browser/         settings page clicked through in Chromium (node --test; CI: settings-page.yml)
+tests/                 test_polish.py (tray, Stream Deck +, ready-made pages, Discord, calendar), test_core.py, test_plugins.py (mock HA/Hue), test_server.py, run_all.py
 ```
 
 ## Key ideas
@@ -45,3 +49,17 @@ tests/                 test_core.py, test_plugins.py (mock HA/Hue), test_server.
 2. M18 single-key updates (BAT for one key + STP without CLE) — 1.x always cleared and redrew all 15.
 3. Windows-only paths: DPAPI, typing text (SendInput), foreground-app detection, CPU/RAM, Steam registry lookup, tray.
 4. Python 3.10 on the user's PC (tests pass on 3.10 and 3.13 here).
+
+## Speed
+
+- Devices cache encoded key images (`Device.encoded`, keyed by the renderer's cached image object). After a flip or an
+  edit `DeviceRunner.prefetch` (on `App`'s one prefetch thread) draws and encodes the next/previous page and folders the
+  page opens, so a flip only sends bytes. Themed XL flip: ~160 ms of drawing/encoding -> ~5 ms.
+- `LiveEngine` sleeps until the next widget is due (max 1 s); `wake()` on page flips, edits, plugin pushes, previews.
+
+## Stream Deck +
+
+Dials and the touch strip are plain buttons (`streamdeck.PLUS_*`): turn left 13-16, press 9-12, turn right 17-20, strip
+taps 21-24 (per quarter), swipes 25/26. A turn report with N ticks gives N press/release pairs (max 5). `DeviceInfo.strip`
+= (800, 100); `DeviceRunner._draw_strip` draws `Renderer.strip` when the dial keys or their live content change.
+`--simulate plus` gives a pretend one. Not tried on a real Stream Deck + yet.

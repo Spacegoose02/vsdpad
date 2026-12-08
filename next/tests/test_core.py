@@ -541,6 +541,40 @@ class TestApp(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(r.nav.current, 0, "the waking press must not run its action")
 
+    def test_next_page_is_prepared_before_the_flip(self):
+        class Counting(fake.FakeDevice):
+            encodes = 0
+
+            def _encode(self, img):
+                Counting.encodes += 1
+                return b"x"
+
+            def set_key(self, slot, img):
+                self.encoded(img)
+                super().set_key(slot, img)
+        r = self.app.runner("m18")
+        r.dev = dev = Counting(self.m.info)
+        r.sent, r._prefetched = {}, None
+        r.draw(force=True)
+        time.sleep(0.5)   # the background prefetch
+        before = Counting.encodes
+        r.nav.goto_id("ptwo01")
+        r.draw()
+        self.assertEqual(Counting.encodes, before, "flipping to a prepared page encodes nothing new")
+        self.assertIn(1, dev.images)
+
+    def test_encode_cache_keeps_the_image_alive(self):
+        from PIL import Image
+        dev = fake.FakeDevice(fake.info_for())
+        calls = []
+        dev._encode = lambda img: calls.append(1) or b"j"
+        a = Image.new("RGB", (4, 4))
+        dev.encoded(a)
+        dev.encoded(a)
+        self.assertEqual(len(calls), 1)
+        dev.encoded(Image.new("RGB", (4, 4)))
+        self.assertEqual(len(calls), 2)
+
 
 class TestProfiles(unittest.TestCase):
     def test_match(self):
