@@ -257,5 +257,53 @@ class TestDiscordAndCalendar(unittest.TestCase):
             p.widget("next", {}, type("C", (), {"settings": {}, "app": self.app})())
 
 
+
+class TestReadyMadePages(unittest.TestCase):
+    def setUp(self):
+        self.d = tmpdir(migrate.default_config())
+        self.app = App(self.d, fake_devices=[])
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_every_page_saves_on_every_size(self):
+        from vsdpad import templates
+        ids = [t["id"] for t in templates.catalog(self.app)]
+        self.assertEqual(ids, ["streaming", "music", "smarthome", "desk", "discord"])
+        self.assertTrue(templates.catalog(self.app)[2]["note"], "smart home says what to set up")
+        with self.assertRaises(ValueError):
+            templates.build(self.app, "smarthome", 5, 3)
+        for tid in ("streaming", "music", "desk", "discord"):
+            for cols, rows in ((5, 3), (3, 2), (8, 4)):
+                page = templates.build(self.app, tid, cols, rows, {"pmain01"})
+                self.assertTrue(1 <= len(page["keys"]) <= cols * rows)
+                self.app.store.update(lambda c: c["layouts"][0]["pages"].append(page))   # validates
+                self.app.store.update(lambda c: c["layouts"][0]["pages"].pop())
+
+    def test_smart_home_uses_your_lights(self):
+        from vsdpad import templates
+        ha = self.app.plugins["homeassistant"]
+        self.app.store.update(lambda c: c.setdefault("plugins", {}).update(homeassistant={"url": "http://ha", "token": "t"}))
+        real = ha.api
+        ha.api = lambda name, payload, ctx: [{"value": "light.desk", "label": "Desk lamp (light.desk)"},
+                                             {"value": "scene.movie", "label": "Movie (scene.movie)"}]
+        try:
+            page = templates.build(self.app, "smarthome", 5, 3)
+        finally:
+            ha.api = real
+        labels = [k["label"] for k in page["keys"].values()]
+        self.assertEqual(labels[:2], ["Desk lamp", "Movie"])
+        self.assertEqual(page["keys"]["1"]["live"], {"plugin": "homeassistant", "widget": "state", "params": {"entity": "light.desk"}})
+
+    def test_server_endpoint(self):
+        from vsdpad.server import SettingsServer
+        srv = SettingsServer(self.app, 0)
+        self.assertIn("templates", srv.state())
+        page = srv.template({"id": "music", "cols": 3, "rows": 2})["page"]
+        self.assertEqual(len(page["keys"]), 6)
+        with self.assertRaises(ValueError):
+            srv.template({"id": "music", "cols": 99, "rows": 2})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

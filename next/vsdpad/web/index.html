@@ -119,6 +119,7 @@
                        display: flex; align-items: center; justify-content: center; }
   .ipick-grid button:hover, .ipick-grid button:focus-visible { border-color: var(--accent); outline: none; }
   .ipick-grid button.cur { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+  .tpl-grid { overflow-y: auto; padding: 12px 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
   .ico { display: inline-block; width: 40px; height: 40px; flex: none; }
   .ico.small { width: 22px; height: 22px; vertical-align: middle; }
   .ipick-foot { padding: 10px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -476,7 +477,8 @@ function pageBar() {
     onclick: () => { P = i; sel = 1; render(); } }, tabLabel(p, i), shownOn(p.id) ? h("span", { class: "dot", title: "A pad is showing this" }, "●") : null)));
   const full = allPages().length >= 30;
   bar.append(h("button", { class: "tabchip add", disabled: full, onclick: () => addPage(false) }, "+ Page"),
-             h("button", { class: "tabchip add", disabled: full, onclick: () => addPage(true) }, "+ Folder"));
+             h("button", { class: "tabchip add", disabled: full, onclick: () => addPage(true) }, "+ Folder"),
+             h("button", { class: "tabchip add", disabled: full, title: "Add a whole page that already works: Streaming, Music, Smart home…", onclick: openTemplates }, "✦ Ready-made page"));
   const name = h("input", { value: cur.name, maxlength: 24, "aria-label": "Page name",
     oninput: e => { cur.name = e.target.value; markDirty(); const t = $(`.tabchip[data-page="${cur.id}"]`); if (t) t.firstChild.textContent = tabLabel(cur, P); } });
   const tools = h("div", { class: "row", style: "margin-bottom:10px" },
@@ -520,6 +522,31 @@ function addPage(folder) {
   const p = { id: newId(), name: (folder ? "Folder " : "Page ") + n, folder, keys: {} };
   if (folder) p.keys[1] = backKey();
   pages.push(p); P = pages.length - 1; sel = 1; markDirty(); render();
+}
+function openTemplates() {
+  const close = () => { back.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  const add = async t => {
+    try {
+      const used = allPages().map(p => p.id);
+      const r = await api("/api/template", { id: t.id, cols: lay().cols, rows: lay().rows, used_ids: used });
+      lay().pages.push(r.page); P = lay().pages.length - 1; sel = 1; previewCache.clear(); markDirty(); close(); render();
+      toast(`Added the ${r.page.name} page. Change any key, then Save & apply.`);
+    } catch (e) { toast(e.message, true); }
+  };
+  const cards = (S.templates || []).map(t => h("div", { class: "panel card", style: "padding:14px" },
+    h("h2", { style: "font-size:15px;margin:0 0 6px" }, t.name),
+    h("p", { style: "margin:0 0 10px;font-size:13.5px" }, t.description),
+    t.note ? h("p", { class: "hint warn", style: "margin:0 0 10px" }, t.note) : null,
+    h("button", { class: "btn small" + (t.note ? "" : " primary"), onclick: () => add(t) }, "Add this page")));
+  const back = h("div", { class: "ipick-back", onclick: e => { if (e.target === back) close(); } },
+    h("div", { class: "ipick", role: "dialog", "aria-label": "Ready-made pages", style: "width:min(720px,100%)" },
+      h("div", { class: "ipick-head" }, h("div", { class: "top" }, h("h2", {}, "Ready-made pages"),
+        h("button", { class: "btn small", onclick: close }, "Close")),
+        h("div", { class: "hint", style: "margin:0" }, `Fills a new page for this ${lay().cols}×${lay().rows} pad with keys that already work. Your scenes and lights are filled in when the plugin is set up.`)),
+      h("div", { class: "tpl-grid" }, cards)));
+  document.addEventListener("keydown", onKey);
+  document.body.append(back);
 }
 function movePage(d) {
   const pages = lay().pages, j = P + d;

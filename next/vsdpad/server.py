@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image
 
-from . import PKG_DIR, __version__, autostart, iconpacks, layoutprofiles, sharepack, sync, themes_io
+from . import PKG_DIR, __version__, autostart, iconpacks, layoutprofiles, sharepack, sync, templates, themes_io
 from .actions import safe_run, run_steps
 from .navigator import Navigator
 from .render import list_themes, load_theme
@@ -95,7 +95,16 @@ class SettingsServer:
                 "icon_theme_packs": {t["id"]: iconpacks.theme_pack(load_theme(t["id"])) for t in list_themes()}, "status": app.status(), "version": __version__,
                 "history": app.store.history()[-15:], "daynight": app.daynight.info(app.store.get()),
                 "mode": "server" if app.hub else ("follower" if app.follower else "local"),
-                "managed_by": app.follower.url if app.follower else None}
+                "managed_by": app.follower.url if app.follower else None, "templates": templates.catalog(app)}
+
+    def template(self, body):
+        """A ready-made page for the Keys tab (not saved: it's added to the edits like + Page)."""
+        cfg = self.app.store.get()
+        used = {p["id"] for lay in cfg["layouts"] for p in lay["pages"]} | {str(i) for i in body.get("used_ids") or []}
+        cols, rows = int(body.get("cols") or 5), int(body.get("rows") or 3)
+        if not (1 <= cols <= 8 and 1 <= rows <= 4):
+            raise ValueError("bad grid size")
+        return {"page": templates.build(self.app, str(body.get("id", "")), cols, rows, used)}
 
     def save_config(self, body):
         new = body.get("config")
@@ -531,6 +540,8 @@ class SettingsServer:
                         return self._json(srv.run(body))
                     if path == "/api/goto":
                         return self._json(srv.goto(body))
+                    if path == "/api/template":
+                        return self._json(srv.template(body))
                     if path == "/api/preview":
                         img = srv.preview(body)
                         return self._png(img) if img is not None else self._send(204, "image/png", b"")
