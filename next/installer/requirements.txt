@@ -12,3 +12,4 @@ winrt-Windows.Foundation.Collections==3.2.1
 winrt-Windows.UI.Notifications==3.2.1
 winrt-Windows.UI.Notifications.Management==3.2.1
 winrt-Windows.ApplicationModel==3.2.1
+tzdata==2025.2   # time zones for the Calendar key (Windows has no zone database of its own)

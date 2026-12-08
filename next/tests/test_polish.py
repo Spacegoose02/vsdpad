@@ -141,5 +141,121 @@ class TestStreamDeckPlus(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+
+class FakeDiscordPipe:
+    """Plays the Discord app's side of the IPC pipe."""
+    instances = []
+
+    def __init__(self):
+        self.out, self.voice, self.authed, self.sent = [], {"mute": False, "deaf": False}, None, []
+        FakeDiscordPipe.instances.append(self)
+
+    def open(self):
+        return self
+
+    def write(self, data):
+        import json, struct
+        op, n = struct.unpack("<II", data[:8])
+        msg = json.loads(data[8:8 + n])
+        self.sent.append(msg)
+        if op == 0:
+            self.out.append((1, {"cmd": "DISPATCH", "evt": "READY", "data": {}}))
+            return
+        cmd, args, nonce = msg["cmd"], msg["args"], msg["nonce"]
+        self.out.append((1, {"cmd": "DISPATCH", "evt": "VOICE_SETTINGS_UPDATE", "data": {}}))   # noise to skip
+        if cmd == "AUTHORIZE":
+            data = {"code": "CODE1"}
+        elif cmd == "AUTHENTICATE":
+            self.authed = args["access_token"]
+            data = {"user": {}}
+        elif self.authed is None:
+            self.out.append((1, {"cmd": cmd, "evt": "ERROR", "nonce": nonce, "data": {"message": "Not authenticated"}}))
+            return
+        elif cmd == "GET_VOICE_SETTINGS":
+            data = dict(self.voice)
+        elif cmd == "SET_VOICE_SETTINGS":
+            self.voice.update(args)
+            data = dict(self.voice)
+        self.out.append((1, {"cmd": cmd, "nonce": nonce, "data": data}))
+
+    def read(self):
+        return self.out.pop(0)
+
+    def close(self):
+        pass
+
+
+class TestDiscordAndCalendar(unittest.TestCase):
+    def setUp(self):
+        self.d = tmpdir(migrate.default_config())
+        self.app = App(self.d, fake_devices=[])
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def ctx(self, pid):
+        from vsdpad.actions import Context
+        return Context(self.app, settings=self.app.store.plugin_settings(pid))
+
+    def test_discord_connect_mute_and_widget(self):
+        from vsdpad.plugins import discord
+        tokens = []
+
+        def token_request(fields):
+            tokens.append(fields)
+            return {"access_token": "AT" + str(len(tokens)), "refresh_token": "RT" + str(len(tokens)), "expires_in": 600}
+        p = discord.Discord(pipe_factory=FakeDiscordPipe, token_request=token_request)
+        self.assertFalse(p.api("connect", {}, self.ctx("discord"))["ok"], "no client id yet")
+        self.app.store.update(lambda c: c.setdefault("plugins", {}).update(discord={"client_id": "1234", "client_secret": "s"}))
+        r = p.api("connect", {}, self.ctx("discord"))
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(tokens[0]["grant_type"], "authorization_code")
+        self.assertEqual(tokens[0]["code"], "CODE1")
+        self.assertEqual(self.app.store.get()["plugins"]["discord"]["refresh_token"], "RT1", "the sign-in is kept")
+        p.run("mute", {"do": "toggle"}, self.ctx("discord"))
+        self.assertTrue(FakeDiscordPipe.instances[-1].voice["mute"])
+        w = p.widget("mute", {}, self.ctx("discord"))
+        self.assertEqual(w["label"], "Muted")
+        p.run("deafen", {"do": "on"}, self.ctx("discord"))
+        self.assertEqual(p.widget("deafen", {}, self.ctx("discord"))["label"], "Deafened")
+        # next start: a fresh plugin signs in with the saved refresh token, no Discord prompt
+        p2 = discord.Discord(pipe_factory=FakeDiscordPipe, token_request=token_request)
+        self.assertEqual(p2.widget("mute", {}, self.ctx("discord"))["label"], "Mic on")
+        self.assertEqual(tokens[-1], {"client_id": "1234", "client_secret": "s", "grant_type": "refresh_token", "refresh_token": "RT1"})
+        self.assertNotIn("AUTHORIZE", [m.get("cmd") for m in FakeDiscordPipe.instances[-1].sent])
+
+    def test_calendar_next_event(self):
+        import datetime as dt
+        from vsdpad.plugins import calendar_feed as cal
+        ics = "\r\n".join([
+            "BEGIN:VCALENDAR",
+            "BEGIN:VEVENT", "UID:a", "DTSTART:20261201T090000", "DTEND:20261201T093000",
+            "RRULE:FREQ=WEEKLY;BYDAY=TU,TH", "EXDATE:20261210T090000", "SUMMARY:Standup\\, team", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:a", "RECURRENCE-ID:20261215T090000", "DTSTART:20261215T110000",
+            "DTEND:20261215T113000", "SUMMARY:Standup moved", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:b", "DTSTART;VALUE=DATE:20261209", "DTEND;VALUE=DATE:20261210", "SUMMARY:Holiday", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:c", "DTSTART:20261208T150000", "DURATION:PT1H", "SUMMARY:Call", "STATUS:CONFIRMED", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:d", "DTSTART:20261208T120000", "DTEND:20261208T130000", "SUMMARY:Gone", "STATUS:CANCELLED", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:e", "DTSTART:20261201T080000", "DTEND:20261201T081500", "RRULE:FREQ=DAILY;COUNT=3",
+            "SUMMARY:Short run", "END:VEVENT",
+            "END:VCALENDAR"])
+        ev = cal.parse_ics(ics)
+        now = dt.datetime(2026, 12, 8, 10, 0)
+        got = [(s, e["summary"]) for s, _, e in cal.next_events(ev, now, 5)]
+        self.assertEqual(got, [(dt.datetime(2026, 12, 8, 15, 0), "Call"), (dt.datetime(2026, 12, 9), "Holiday"),
+                               (dt.datetime(2026, 12, 15, 11, 0), "Standup moved"),
+                               (dt.datetime(2026, 12, 17, 9, 0), "Standup, team")])
+        self.assertEqual(cal.when(dt.datetime(2026, 12, 8, 10, 25), False, now), "in 25m")
+        self.assertEqual(cal.when(dt.datetime(2026, 12, 8, 15, 0), False, now), "15:00")
+        self.assertEqual(cal.when(dt.datetime(2026, 12, 9), True, now), "Tomorrow")
+        p = cal.Calendar()
+        p._fetch = lambda url, force=False: ev
+        self.app.store.update(lambda c: c.setdefault("plugins", {}).update(calendar={"ics_url": "webcal://x/y.ics"}))
+        w = p.widget("next", {}, self.ctx("calendar"))
+        self.assertIn(w["label"], {"Call", "Holiday", "Standup moved", "Standup, team"})
+        with self.assertRaises(ValueError):
+            p.widget("next", {}, type("C", (), {"settings": {}, "app": self.app})())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -37,6 +37,9 @@ with open(version_file, "w", encoding="utf-8") as f:
 
 # Windows "Now playing" and Notifications use the winrt packages (compiled modules in a namespace package): take all of them
 w_datas, w_bins, w_hidden = collect_all("winrt")
+# Calendar key: time zone data (Windows has no zone database Python can read)
+t_datas, t_bins, t_hidden = collect_all("tzdata")
+w_datas, w_bins, w_hidden = w_datas + t_datas, w_bins + t_bins, w_hidden + t_hidden
 
 a = Analysis(
     [os.path.join(NEXT, "run.py")],
