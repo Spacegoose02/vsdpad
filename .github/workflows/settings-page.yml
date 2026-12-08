@@ -1,0 +1,45 @@
+# Every push and pull request: all checks on Linux, then the settings page clicked through in a real browser
+# (Chromium, with pretend M18 / XL / Stream Deck + pads): tabs, editing and saving, undo, ready-made pages,
+# icon picker, dial names, phone-size screens.
+name: Settings page
+
+on:
+  push:
+    branches: [main, revamp-v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: next
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install
+        run: |
+          python -m pip install pillow==11.3.0
+          npm install --no-save --no-package-lock playwright@1.63.0
+          npx playwright install --with-deps chromium
+
+      - name: Run all checks (Linux)
+        run: python tests/run_all.py
+
+      - name: Click through the settings page
+        env:
+          PYTHON: python
+        run: node --test tests/browser/settings.test.cjs
