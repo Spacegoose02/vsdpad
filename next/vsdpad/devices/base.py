@@ -20,6 +20,8 @@ class DeviceInfo:
     buttons: list = field(default_factory=list)   # ids of plain (screenless) buttons
     path: bytes = b""  # hid path (driver specific)
     product_id: int = 0
+    button_names: dict = field(default_factory=dict)  # button id -> name for the settings page ("Dial 1: turn left")
+    strip: tuple = ()  # (width, height) of a touch strip screen (Stream Deck +), else ()
 
     @property
     def key_count(self):
@@ -64,6 +66,8 @@ class Device:
     def set_key(self, slot, img):
         """img is a square PIL image of any size; the driver scales, rotates and encodes it."""
     def clear(self): ...
+    def set_strip(self, img):
+        """Show a picture on the touch strip (devices with info.strip only); img is (width, height) of info.strip."""
     def flush(self):
         """Make the images sent since the last flush visible (no-op on devices that show them at once)."""
     def keepalive(self): ...

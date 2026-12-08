@@ -143,7 +143,7 @@ def validate(cfg):
         _need(isinstance(ro, list) and len(ro) <= 4 and all(_is_int(v, -10, 10) for v in ro),
               f"device {did}: row offsets must be whole numbers from -10 to 10")
         bo = dev.get("button_order", [])
-        _need(isinstance(bo, list) and len(bo) <= 8 and len(set(bo)) == len(bo) and all(_is_int(v, 1, 255) for v in bo),
+        _need(isinstance(bo, list) and len(bo) <= 32 and len(set(bo)) == len(bo) and all(_is_int(v, 1, 255) for v in bo),
               f"device {did}: button_order must be different button ids")
     prof = cfg.get("profiles", {"enabled": True, "rules": []})
     _need(isinstance(prof, dict) and isinstance(prof.get("enabled", True), bool) and isinstance(prof.get("rules", []), list)

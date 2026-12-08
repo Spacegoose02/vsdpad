@@ -1,5 +1,5 @@
 """The running app: finds devices, keeps each one drawn and responsive, runs actions, live keys and app rules."""
-import collections, dataclasses, os, re, threading, time
+import collections, dataclasses, json, os, re, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import devices as devmod
@@ -23,6 +23,27 @@ SCAN_S = 2
 STATUS_GRACE_S = 5
 PREFETCH_PAGES = 6     # pages drawn ahead of time after a flip (next, previous, folders opened from this page)     # a quick reconnect doesn't show "disconnected" in the settings page
 IMAGE_RE_LOCAL = re.compile(r"^[0-9a-f]{16,64}\.(png|jpg|jpeg|gif|webp)$")
+
+
+def dial_defaults():
+    """What the Stream Deck + dials do out of the box: volume, pages, brightness, music; swipes flip pages."""
+    from .devices.streamdeck import PLUS_LEFT, PLUS_PUSH, PLUS_RIGHT, PLUS_SWIPE_LEFT, PLUS_SWIPE_RIGHT
+    step = lambda plugin, action, **params: [{"plugin": plugin, "action": action, "params": params}]  # noqa: E731
+    dials = [("Volume", "theme:speaker-high", [90, 140, 255], step("system", "media", key="vol_down"), step("system", "media", key="mute"),
+              step("system", "media", key="vol_up")),
+             ("Pages", "theme:list", [255, 170, 40], step("pages", "previous"), step("pages", "home"), step("pages", "next")),
+             ("Brightness", "theme:sun", [255, 210, 80], step("pages", "brightness", step=-10), step("pages", "brightness_set", value=80),
+              step("pages", "brightness", step=10)),
+             ("Music", "theme:music-notes", [91, 214, 138], step("system", "media", key="prev"), step("system", "media", key="play"),
+              step("system", "media", key="next"))]
+    out = {}
+    for i, (label, icon, color, left, press, right) in enumerate(dials):
+        out[str(PLUS_LEFT + i)] = {"label": label + " -", "tap": left}
+        out[str(PLUS_PUSH + i)] = {"label": label, "icon": icon, "color": color, "tap": press}
+        out[str(PLUS_RIGHT + i)] = {"label": label + " +", "tap": right}
+    out[str(PLUS_SWIPE_LEFT)] = {"label": "Previous page", "tap": step("pages", "previous")}
+    out[str(PLUS_SWIPE_RIGHT)] = {"label": "Next page", "tap": step("pages", "next")}
+    return out
 
 
 class DeviceRunner(threading.Thread):
@@ -229,6 +250,8 @@ class DeviceRunner(threading.Thread):
                 self.sent[slot] = sig
                 changed = True
         self.animating = animating
+        if self.info.strip:
+            changed = self._draw_strip(view, dn, page) or changed
         if changed:
             self.dev.flush()
             self.last_draw = time.monotonic()
@@ -236,6 +259,27 @@ class DeviceRunner(threading.Thread):
             self._prefetched = (self.app.store.version, self.nav.version)
             self.app.prefetch(self)
         return changed
+
+    def strip_sections(self, view=None):
+        """(key, live) per dial for the touch strip: the dial's press key, else its turn or strip-tap key."""
+        from .devices.streamdeck import PLUS_DIALS, PLUS_LEFT, PLUS_PUSH, PLUS_RIGHT, PLUS_TOUCH
+        buttons = (view or self.view())["layout"].get("buttons", {})
+        out = []
+        for i in range(PLUS_DIALS):
+            keys = [buttons.get(str(b + i)) for b in (PLUS_PUSH, PLUS_RIGHT, PLUS_LEFT, PLUS_TOUCH)]
+            key = next((k for k in keys if k and (k.get("label") or k.get("icon") or k.get("live"))), None)
+            out.append((key, self.app.live_content(key)))
+        return out
+
+    def _draw_strip(self, view, dn, page):
+        theme = page.get("theme") or dn["theme"] or view["theme"]
+        sections = self.strip_sections(view)
+        sig = json.dumps([theme, sections], sort_keys=True, default=str)
+        if self.sent.get("strip") == sig:
+            return False
+        self.dev.set_strip(self.app.renderer.strip(theme, sections, self.info.strip))
+        self.sent["strip"] = sig
+        return True
 
     def _page_images(self, page, view, dcfg, dn, flashing=(), now=None):
         """(slot, key, signature, image, animated) for every key of a page, as this pad would show it."""
@@ -293,7 +337,8 @@ class DeviceRunner(threading.Thread):
         shown = self.connected or (time.monotonic() - self.disconnected_at) < STATUS_GRACE_S
         return {"id": self.info.id, "model": self.info.model, "name": self.dcfg().get("name", self.info.model),
                 "connected": self.connected, "status": "connected" if self.connected else ("reconnecting" if shown else "disconnected"),
-                "cols": self.info.cols, "rows": self.info.rows, "buttons": self.info.buttons, "layout": lay["id"],
+                "cols": self.info.cols, "rows": self.info.rows, "buttons": self.info.buttons,
+                "button_names": {str(k): v for k, v in self.info.button_names.items()}, "strip": list(self.info.strip), "layout": lay["id"],
                 "page": self.nav.current, "page_id": self.nav.current_id, "last_press": self.last_press,
                 "press_seq": self.press_seq, "dimmed": self.dimmed or self.app.sleeping, "profile": view["profile"], "profile_name": view["name"]}
 
@@ -463,6 +508,8 @@ class App:
                 from .fitlayout import starter_layout
                 lay = starter_layout(cfg["layouts"], lid, info.model, info.cols, info.rows)
                 cfg["layouts"].append(lay)
+            if info.strip and not any(str(b) in lay.get("buttons", {}) for b in info.buttons):
+                lay.setdefault("buttons", {}).update(dial_defaults())
             entry = {"name": info.model, "layout": lay["id"], "rotation": 0, "row_offset": [0] * info.rows}
             if info.buttons:
                 entry["button_order"] = list(info.buttons)
@@ -497,6 +544,8 @@ class App:
             except Exception:
                 continue
             out.extend(k["live"] for k in keys if isinstance(k, dict) and k.get("live"))
+            if r.info.strip:   # dials show their live content on the touch strip
+                out.extend(k["live"] for k, _ in r.strip_sections() if k and k.get("live"))
         out.extend(getattr(self, "_preview_live", []))
         out.extend(self.remote.live_specs if self.remote.running else [])
         return out

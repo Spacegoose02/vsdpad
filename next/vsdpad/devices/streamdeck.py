@@ -9,6 +9,14 @@ Written from the public protocol (as used by python-elgato-streamdeck); talks to
 - Input report: [0x01, kind, count_lo, count_hi, state0, state1, ...]; kind 0 = keys. Key indexes are 0-based,
   left to right, top to bottom.
 - The Original v2 / MK.2 / XL / Neo show images rotated 180 degrees, so we pre-rotate. The Plus does not.
+
+Stream Deck + extras (same source):
+- Input report kind 3 = dials: byte 4 is 0 (push: bytes 5-8 are each dial's down flag) or 1 (turn: bytes 5-8 are
+  signed ticks, + = clockwise). Kind 2 = touch strip: byte 4 is 1 short tap / 2 long press / 3 swipe, x at 6-7,
+  y at 8-9 (little-endian), swipe end x at 10-11.
+- Touch strip (800 x 100 JPEG, not rotated): reports [0x02, 0x0C, x, x, y, y, w, w, h, h, last, page, page, len, len, 0]
+  + up to 1008 bytes.
+- Dials and strip become plain buttons (see PLUS_*) so they get actions like the M18's round buttons.
 """
 import io, time
 
@@ -28,12 +36,37 @@ MODELS = {
     0x009A: ("Stream Deck Neo", 4, 2, 96, True, 2),
     0x0084: ("Stream Deck +", 4, 2, 120, False, 0),
 }
+PLUS_PID = 0x0084
 # The Mini (6 keys, 3x2, 80 px) speaks the first-generation protocol. pid: (model, cols, rows, key_px)
 MINI_MODELS = {
     0x0063: ("Stream Deck Mini", 3, 2, 80),
     0x0090: ("Stream Deck Mini", 3, 2, 80),   # Mini MK.2
     0x00B3: ("Stream Deck Mini", 3, 2, 80),   # later Mini revision
 }
+# Stream Deck + dials and touch strip as plain buttons (ids above its 8 keys)
+PLUS_DIALS = 4
+PLUS_PUSH, PLUS_LEFT, PLUS_RIGHT, PLUS_TOUCH = 9, 13, 17, 21      # + dial index 0-3
+PLUS_SWIPE_LEFT, PLUS_SWIPE_RIGHT = 25, 26
+PLUS_STRIP = (800, 100)
+PLUS_MAX_TICKS = 5      # a fast spin runs the turn action at most this many times per report
+SWIPE_MIN_PX = 60
+
+
+def plus_buttons():
+    names = {}
+    for i in range(PLUS_DIALS):
+        n = i + 1
+        names[PLUS_LEFT + i] = f"Dial {n}: turn left"
+        names[PLUS_RIGHT + i] = f"Dial {n}: turn right"
+        names[PLUS_PUSH + i] = f"Dial {n}: press"
+        names[PLUS_TOUCH + i] = f"Strip {n}: tap"
+    names[PLUS_SWIPE_LEFT] = "Strip: swipe left"
+    names[PLUS_SWIPE_RIGHT] = "Strip: swipe right"
+    order = [b for i in range(PLUS_DIALS) for b in (PLUS_LEFT + i, PLUS_PUSH + i, PLUS_RIGHT + i)]
+    order += [PLUS_TOUCH + i for i in range(PLUS_DIALS)] + [PLUS_SWIPE_LEFT, PLUS_SWIPE_RIGHT]
+    return order, names
+
+
 UNSUPPORTED = {0x0060: "Stream Deck (first generation)", 0x0086: "Stream Deck Pedal"}
 
 
@@ -49,9 +82,13 @@ def info_for(entry):
         return None
     serial = (entry.get("serial_number") or "").strip() or entry.get("path", b"").hex()[-12:]
     keys = cols * rows
+    buttons, names, strip = [keys + 1 + i for i in range(extra)], {}, ()
+    if pid == PLUS_PID:
+        buttons, names = plus_buttons()
+        strip = PLUS_STRIP
     return DeviceInfo(id="sd-" + "".join(c for c in serial if c.isalnum())[:24], kind="streamdeck", model=name,
-                      cols=cols, rows=rows, key_px=px, buttons=[keys + 1 + i for i in range(extra)],
-                      path=entry.get("path", b""), product_id=entry.get("product_id"))
+                      cols=cols, rows=rows, key_px=px, buttons=buttons, path=entry.get("path", b""),
+                      product_id=entry.get("product_id"), button_names=names, strip=strip)
 
 
 def encode(img, px, flip):
@@ -80,6 +117,57 @@ def image_reports(key_index, jpeg, report_len=1024):
             return out
 
 
+def strip_reports(jpeg, x, y, w, h, report_len=1024):
+    """Split a JPEG for the Stream Deck + touch strip into its image reports."""
+    body = report_len - 16
+    out, page, pos = [], 0, 0
+    while True:
+        chunk = jpeg[pos:pos + body]
+        pos += len(chunk)
+        last = 1 if pos >= len(jpeg) else 0
+        hdr = bytes([0x02, 0x0C, x & 0xFF, x >> 8, y & 0xFF, y >> 8, w & 0xFF, w >> 8, h & 0xFF, h >> 8,
+                     last, page & 0xFF, page >> 8, len(chunk) & 0xFF, len(chunk) >> 8, 0])
+        out.append((hdr + chunk).ljust(report_len, b"\x00"))
+        page += 1
+        if last:
+            return out
+
+
+def plus_events(report, dial_down):
+    """Button events for a Stream Deck + dial or touch strip report (keys are handled by parse_states).
+    dial_down is the list of dials held down (updated in place). Returns None if it isn't such a report."""
+    if not report or len(report) < 5 or report[0] != 0x01 or report[1] not in (0x02, 0x03):
+        return None
+    out = []
+    if report[1] == 0x03:
+        vals = list(report[5:5 + PLUS_DIALS]) + [0] * PLUS_DIALS
+        for i in range(PLUS_DIALS):
+            v = vals[i]
+            if report[4] == 0x00:            # push
+                down = bool(v)
+                if down != dial_down[i]:
+                    dial_down[i] = down
+                    out.append((PLUS_PUSH + i, down))
+            elif report[4] == 0x01 and v:    # turn: signed ticks
+                ticks = v - 256 if v > 127 else v
+                bid = PLUS_RIGHT + i if ticks > 0 else PLUS_LEFT + i
+                for _ in range(min(abs(ticks), PLUS_MAX_TICKS)):
+                    out += [(bid, True), (bid, False)]
+        return out
+    if len(report) < 10:
+        return out
+    kind, x = report[4], report[6] | report[7] << 8
+    if kind in (1, 2):                       # tap / long press: the quarter of the strip under the finger
+        i = max(0, min(PLUS_DIALS - 1, x * PLUS_DIALS // PLUS_STRIP[0]))
+        out += [(PLUS_TOUCH + i, True), (PLUS_TOUCH + i, False)]
+    elif kind == 3 and len(report) >= 12:    # swipe
+        dx = (report[10] | report[11] << 8) - x
+        if abs(dx) >= SWIPE_MIN_PX:
+            bid = PLUS_SWIPE_RIGHT if dx > 0 else PLUS_SWIPE_LEFT
+            out += [(bid, True), (bid, False)]
+    return out
+
+
 def parse_states(report, n):
     """Key-down flags from an input report, or None if it is not a key report."""
     if not report or len(report) < 4 or report[0] != 0x01 or report[1] != 0x00:
@@ -94,8 +182,10 @@ class StreamDeck(Device):
         self._hid = hid_module
         self.d = None
         self.flip = MODELS[info.product_id][4]
-        self.n = info.key_count + len(info.buttons)
+        self.plus = info.product_id == PLUS_PID
+        self.n = info.key_count + (0 if self.plus else len(info.buttons))
         self._state = [False] * self.n
+        self._dials = [False] * PLUS_DIALS
 
     def open(self):
         hid = self._hid
@@ -130,12 +220,30 @@ class StreamDeck(Device):
             if self.d.write(rep) < 0:
                 raise OSError("write failed")
 
+    def set_strip(self, img):
+        if not self.plus:
+            return
+        w, h = PLUS_STRIP
+        img = img.convert("RGB")
+        if img.size != (w, h):
+            img = img.resize((w, h), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=90)
+        for rep in strip_reports(buf.getvalue(), 0, 0, w, h):
+            if self.d.write(rep) < 0:
+                raise OSError("write failed")
+
     def read_events(self):
         out = []
         for _ in range(16):
             r = self.d.read(512)
             if not r:
                 break
+            if self.plus:
+                ev = plus_events(r, self._dials)
+                if ev is not None:
+                    out += ev
+                    continue
             st = parse_states(r, self.n)
             if st is None:
                 continue

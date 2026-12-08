@@ -570,14 +570,21 @@ function buttonIds() {   // the plain (screenless) buttons of the devices that u
   }
   return ids;
 }
+function buttonName(id) {   // "Dial 1: turn left" etc. for pads whose buttons have names (Stream Deck +)
+  for (const [did] of devicesOn(lay().id)) { const n = ((liveDev(did) || {}).button_names || {})[id]; if (n) return n; }
+  return "";
+}
+const buttonGlyph = n => /turn left/.test(n) ? "↺" : /turn right/.test(n) ? "↻" : /press/.test(n) ? "◉" : /swipe left/.test(n) ? "⇠" : /swipe right/.test(n) ? "⇢" : /tap/.test(n) ? "▭" : "●";
 function buttonRow() {
   const ids = buttonIds(); if (!ids.length) return null;
   return h("div", { class: "panel", style: "margin-top:12px;padding:12px" },
-    h("div", { class: "hint", style: "margin:0 0 6px;text-align:center" }, "Buttons (the same on every page)"),
+    h("div", { class: "hint", style: "margin:0 0 6px;text-align:center" }, buttonIds().some(buttonName) ? "Dials, touch strip and buttons (the same on every page; the strip shows each dial's label)" : "Buttons (the same on every page)"),
     h("div", { class: "btnrow" }, ids.map((id, i) => {
       const k = (lay().buttons || {})[id] || {};
-      return h("button", { class: "rbtn" + (sel === id ? " sel" : ""), "data-slot": id, onclick: () => select(id), ondblclick: () => tryKey(id) },
-        h("span", { style: "font-size:18px;color:var(--accent)" }, "●"), h("span", {}, k.label || "Button " + (i + 1)));
+      const named = buttonName(id);
+      return h("button", { class: "rbtn" + (sel === id ? " sel" : ""), "data-slot": id, onclick: () => select(id), ondblclick: () => tryKey(id),
+                           title: named || "" },
+        h("span", { style: "font-size:18px;color:var(--accent)" }, buttonGlyph(named)), h("span", {}, k.label || named || "Button " + (i + 1)));
     })));
 }
 function select(n) { sel = n; document.querySelectorAll(".key.sel,.rbtn.sel").forEach(e => e.classList.remove("sel"));
@@ -603,10 +610,13 @@ function renderEditor() {
   const set = (f, v) => { if (v === "" || v === false || v == null) delete key[f]; else key[f] = v; changed(); };
   if (btn) {
     const pos = buttonIds().indexOf(n) + 1;
-    ed.append(h("h2", {}, `Button ${pos}`), h("div", { class: "hint", style: "margin:-6px 0 12px" },
-      "These buttons have no screen and do the same thing on every page. Tip: Pages & pad → Next / Previous page."));
-    ed.append(h("label", { class: "f" }, h("span", {}, "Name (only shown here)"), h("input", { value: key.label || "", maxlength: 24, oninput: e => set("label", e.target.value) })));
-    ed.append(identifyButton(pos - 1));
+    const named = buttonName(n);
+    ed.append(h("h2", {}, named || `Button ${pos}`), h("div", { class: "hint", style: "margin:-6px 0 12px" },
+      named && /^Dial|^Strip/.test(named)
+        ? "Runs on every page. Each click of a turn runs the action once (e.g. Volume up / down). The touch strip shows the label and icon of each dial's press key, or its turn key, with any live content."
+        : "These buttons have no screen and do the same thing on every page. Tip: Pages & pad → Next / Previous page."));
+    ed.append(h("label", { class: "f" }, h("span", {}, named ? "Label (shown on the touch strip)" : "Name (only shown here)"), h("input", { value: key.label || "", maxlength: 24, oninput: e => set("label", e.target.value) })));
+    if (named) ed.append(ipField(key, set), liveField(key, changed)); else ed.append(identifyButton(pos - 1));
   } else {
     const r = Math.floor((n - 1) / lay().cols) + 1, c = (n - 1) % lay().cols + 1;
     ed.append(h("h2", {}, `Key ${n}`, h("span", { class: "hint", style: "font-weight:400;margin-left:8px" }, `row ${r}, column ${c}`)));
