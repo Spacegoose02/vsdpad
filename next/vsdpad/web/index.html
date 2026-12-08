@@ -126,6 +126,20 @@
   .iconfield { display: flex; gap: 8px; align-items: center; }
   .iconfield .ico-box { width: 44px; height: 38px; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center; justify-content: center; background: var(--bg); flex: none; }
   .pcgroup { grid-column: 1 / -1; margin: 10px 0 -4px; display: flex; gap: 8px; align-items: center; }
+  #save .unsaved { display: none; } #save.dirty .unsaved { display: inline; }
+  #save.dirty { box-shadow: 0 0 0 3px rgba(255,170,40,.25); }
+  /* narrow windows, tablets and phones: nothing runs off the right edge */
+  .keys-layout > * { min-width: 0; }
+  .tabchip { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+  @media (max-width: 900px) { .keys-layout { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 640px) {
+    header { padding: 10px 12px; gap: 8px; } nav { padding: 6px 8px 0; } main { padding: 14px 12px 80px; }
+    .row { flex-wrap: wrap; } .row > * { min-width: 140px; } .row > .fit { min-width: 0; }
+    .grid { gap: 6px; padding: 8px; }
+    .cards, .two { grid-template-columns: minmax(0, 1fr); }
+    .panel { padding: 14px; }
+    #save, #undo { flex: 1; }
+  }
 </style>
 </head>
 <body>
@@ -133,7 +147,7 @@
   <h1>VSD <span>Pad</span></h1>
   <div id="devpills"></div>
   <button id="undo" class="btn" title="Undo the last save">Undo save</button>
-  <button id="save" class="btn primary" disabled>Save &amp; apply</button>
+  <button id="save" class="btn primary" disabled title="Save &amp; apply (Ctrl+S)">Save &amp; apply<span class="unsaved"> ●</span></button>
 </header>
 <nav id="tabs">
   <button data-tab="keys" class="active">Keys</button>
@@ -342,7 +356,11 @@ const plugin = id => S.plugins.find(p => p.id === id);
 const allPages = () => C().layouts.flatMap(l => l.pages.map((p, i) => ({ ...p, layout: l, index: i })));
 const devicesOn = lid => Object.entries(C().devices || {}).filter(([, d]) => d.layout === lid);
 const liveDev = id => (S.status.devices || []).find(d => d.id === id);
-function markDirty() { dirty = true; $("#save").disabled = false; }
+function setDirty(on) {   // the Save button glows and the tab title gets a dot while there are unsaved edits
+  dirty = on; $("#save").disabled = !on; $("#save").classList.toggle("dirty", on);
+  document.title = (on ? "● " : "") + "VSD Pad";
+}
+function markDirty() { setDirty(true); }
 function isBlank(k) { return !k || (!k.icon && !k.label && !k.image && !k.live); }
 const pageTheme = () => page().theme || C().theme || "modern";   // a page can have its own theme
 const themed = () => pageTheme() !== "modern" || !!page().backdrop;
@@ -1037,12 +1055,12 @@ function renderSettings(m) {
   items.forEach(it => hist.append(h("tr", {}, h("td", {}, new Date(it.time * 1000).toLocaleString()),
     h("td", { style: "text-align:right" }, h("button", { class: "btn small", onclick: async () => {
       if (!confirm("Go back to the layout saved before " + new Date(it.time * 1000).toLocaleString() + "?\n\nYour current layout is kept in this list too.")) return;
-      try { await api("/api/history/restore", { id: it.id }); dirty = false; $("#save").disabled = true; toast("Restored"); await load(); } catch (e) { toast(e.message, true); } } }, "Restore")))));
+      try { await api("/api/history/restore", { id: it.id }); setDirty(false); toast("Restored"); await load(); } catch (e) { toast(e.message, true); } } }, "Restore")))));
   const file = h("input", { type: "file", accept: ".json", style: "display:none", onchange: async e => {
     const f = e.target.files[0]; if (!f) return;
     try { const data = JSON.parse(await f.text());
       if (!confirm("Replace your whole layout with this file?\n\nYour current one is kept in the history below.")) return;
-      await api("/api/import", { data }); dirty = false; $("#save").disabled = true; toast("Layout restored from file"); await load(); }
+      await api("/api/import", { data }); setDirty(false); toast("Layout restored from file"); await load(); }
     catch (err) { toast(err instanceof SyntaxError ? "That file isn't a layout file." : err.message, true); } } });
   const withSecrets = h("input", { type: "checkbox" });
   const backup = h("div", { class: "panel" }, h("h2", {}, "Backup & restore"),
@@ -1331,14 +1349,14 @@ async function saveAll() {
   try {
     const cfg = clone(C()); delete cfg.plugins;
     await api("/api/config", { config: cfg });
-    dirty = false; $("#save").disabled = true; toast("Saved — the pad is updated");
+    setDirty(false); toast("Saved — the pad is updated");
     const fresh = await api("/api/state"); S = fresh; return true;
   } catch (e) { toast(e.message, true); return false; }
 }
 $("#save").onclick = async () => { if (await saveAll()) render(); };
 $("#undo").onclick = async () => {
   if (dirty && !confirm("Throw away your unsaved changes and undo the last save?")) return;
-  try { await api("/api/undo", {}); dirty = false; $("#save").disabled = true; previewCache.clear(); toast("Undone"); await load(); }
+  try { await api("/api/undo", {}); setDirty(false); previewCache.clear(); toast("Undone"); await load(); }
   catch (e) { toast(e.message, true); }
 };
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
