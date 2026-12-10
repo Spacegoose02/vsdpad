@@ -4,6 +4,8 @@ The new version of the pad controller. It drives your **VSD M18** and **Elgato S
 and the keys of the Stream Deck +), with a settings page in your browser. It lives in this `next` folder and doesn't touch the old app
 or its `config.json`, so you can go back at any time.
 
+**[User guide with pictures of every screen](../docs/USER-GUIDE.md)**
+
 ## Try it
 
 1. Quit the old app: right-click the VSD Pad icon near the clock → **Quit**. Close VSD Craft and the Elgato Stream Deck app too
