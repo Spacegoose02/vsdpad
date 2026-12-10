@@ -3,6 +3,9 @@
 A replacement controller for the **VSDinside VSD M18** macro pad (15 screen keys + 3 round buttons). It draws your icons and themes,
 runs actions when you press keys, and has a settings page in your browser. Close VSD Craft first: only one program can use the pad.
 
+> **New: VSD Pad 2** (Stream Deck support, live keys, profiles, phone remote and more) lives in `next/`.
+> The **[illustrated user guide](docs/USER-GUIDE.md)** walks through every screen with pictures.
+
 ## Start it
 
 ```
