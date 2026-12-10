@@ -112,11 +112,13 @@ class Store:
         if data is None and not os.path.exists(self.path):
             return
         os.makedirs(self.history_dir, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+        # one clock reading for the seconds and the milliseconds, so a save on a second boundary can't sort too early
+        now = time.time()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{int(now * 1000) % 1000:03d}"
         dest = os.path.join(self.history_dir, stamp + ".json")
         n = 1
-        while os.path.exists(dest):
-            dest = os.path.join(self.history_dir, f"{stamp}-{n}.json")
+        while os.path.exists(dest):  # two saves in the same millisecond: "~" sorts after ".json", so newest stays last
+            dest = os.path.join(self.history_dir, f"{stamp}~{n:03d}.json")
             n += 1
         if data is not None:
             with open(dest, "w", encoding="utf-8") as out:
