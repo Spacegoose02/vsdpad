@@ -433,6 +433,8 @@ class Remote:
                     if not self.headers.get("Content-Type", "").startswith("application/json"):
                         return self._json({"error": "JSON required"}, 415)
                     n = int(self.headers.get("Content-Length") or 0)
+                    if n < 0:   # rfile.read(-1) would wait for the phone to hang up: answer instead
+                        raise ValueError("bad Content-Length")
                     if n > MAX_BODY:
                         return self._json({"error": "too big"}, 413)
                     body = json.loads(self.rfile.read(n) or b"{}")
