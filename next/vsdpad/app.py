@@ -364,6 +364,7 @@ class App:
         self._runners, self._lock = {}, threading.RLock()
         self._stop = threading.Event()
         self.notes = []
+        self.warnings = []                # shown on the settings page until VSD Pad restarts (e.g. a weak server password)
         self.errors = collections.deque(maxlen=20)
         self.preview_nav = {}             # layout id -> Navigator for page actions run from the settings page
         self._lost = {}                   # device id -> when it went missing (for the log)
@@ -578,7 +579,7 @@ class App:
         self.errors.append({"time": time.time(), "device": device_id, "message": str(message)[:300]})
 
     def status(self):
-        st = {"devices": [r.status() for r in self.runners()], "notes": list(self.notes),
+        st = {"devices": [r.status() for r in self.runners()], "notes": list(self.notes) + list(self.warnings),
               "errors": list(self.errors)[-5:], "profile": layoutprofiles.active(self.store._cfg)}  # read-only peek: no copy every poll
         if self.hub is not None:
             return self.hub.status(st)

@@ -1,4 +1,4 @@
-# VSD Pad server.  docker compose up -d   then open http://<server>:8765 (sign in as admin with the password below)
+# VSD Pad server.  docker compose up -d   then open http://<server>:8765 (sign in as admin with the password you type below)
 services:
   vsdpad:
     image: ghcr.io/spacegoose02/vsdpad:latest
@@ -9,7 +9,7 @@ services:
       - "8765:8765"
     environment:
       VSDPAD_USER: "admin"
-      VSDPAD_PASSWORD: "change-me"
+      VSDPAD_PASSWORD: ""   # type a password of your own (8+ characters); the server won't start without one
       # optional: read-only GitHub token so the server passes app updates on to your PC
       VSDPAD_GITHUB_TOKEN: ""
       TZ: "America/New_York"

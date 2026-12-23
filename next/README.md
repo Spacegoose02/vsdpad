@@ -64,6 +64,17 @@ Brightness, dimming, day/night and plugin settings are the same in every profile
 
 It only works on your home network, each phone needs its own code, and it can press keys but never change settings.
 
+## AI access (Claude and other assistants)
+
+1. Settings & backup → **AI access** → tick *Let AI assistants (like Claude) see and control VSD Pad*.
+2. Copy the key it shows (only shown once; **Make a new key** if you lose it).
+3. Copy the **Claude Code** command (or the **Claude Desktop** snippet) from the same panel and run or paste it.
+4. Ask things like *"show me my main page"*, *"make key 5 open Spotify"* or *"add a Gaming page with Discord mute"*.
+
+The assistant can see your pads and pages, read and change keys, add pages, press keys, switch pages, undo, and look at a
+picture of a page or key. It never sees tokens, passwords or plugin settings, and every change it makes is in the history.
+It works through MCP at `http://127.0.0.1:8765/mcp` (this PC only), or on your VSD Pad server's address.
+
 ## Sharing packs
 
 Settings & backup → **Share a pack**: pick the profile, tick any extra themes or icon packs, click **Download pack**.

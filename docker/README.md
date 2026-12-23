@@ -22,7 +22,7 @@ Then **Docker** tab → **Add Container** → **Template**: *vsdpad*. Or fill it
 | Repository | `ghcr.io/spacegoose02/vsdpad:latest` |
 | Port | container `8765` → host `8765` |
 | Path | container `/data` → `/mnt/user/appdata/vsdpad` |
-| Variable | `VSDPAD_PASSWORD` = a password you choose |
+| Variable | `VSDPAD_PASSWORD` = a password you choose (8 characters or more; the example `change-me` is refused) |
 | Variable | `VSDPAD_GITHUB_TOKEN` = optional, for app updates (below) |
 
 Press **Apply**, then open `http://<your-unraid-ip>:8765` and sign in as **admin** with your password

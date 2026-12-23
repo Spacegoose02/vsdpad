@@ -34,6 +34,19 @@ def release_mutex():
         _mutex = None
 
 
+EXAMPLE_PASSWORDS = {"change-me", "changeme", "change_me", "password", "admin", "vsdpad", "123456", "12345678"}
+
+
+def weak_password(pw):
+    """Why the server password is too easy to guess ("the example password change-me"), or "" if it's fine."""
+    pw = (pw or "").strip()
+    if pw.lower() in EXAMPLE_PASSWORDS:
+        return "the example password " + pw if pw.lower().startswith("change") else f"the well-known password {pw}"
+    if len(pw) < 8:
+        return "shorter than 8 characters"
+    return ""
+
+
 def first_run(data_dir, import_from=None, log=print):
     """Create data/config.json: import the 1.x layout if there is one (read-only), else a starter layout."""
     path = os.path.join(data_dir, "config.json")
@@ -186,6 +199,12 @@ def main(argv=None):
     if a.server and not a.password:
         print("The server needs a password: set VSDPAD_PASSWORD (or pass --password).")
         return 2
+    weak = a.server and weak_password(a.password)
+    if weak and not os.path.exists(os.path.join(a.data, "config.json")):
+        # a new server: don't start with the example password from docker-compose.yml (anyone on the network
+        # could sign in, and the password lets the server run actions on every PC that follows it)
+        print(f"The server password is {weak}. Choose your own: set VSDPAD_PASSWORD to something else and start again.")
+        return 2
     first_run(a.data, a.import_from, log.info)
     link = None
     if a.connect:
@@ -237,6 +256,13 @@ def main(argv=None):
     else:
         server = SettingsServer(app, a.port)
     url = server.start()
+    if weak:   # a server that already has a layout keeps running, so the PCs that follow it aren't cut off
+        msg = (f"Your server password is {weak}. Anyone on your network could sign in and run things on your PCs. "
+               "Set VSDPAD_PASSWORD to a password of your own, restart the container, then reconnect your PCs "
+               "(Settings, VSD Pad server, Connect).")
+        log.warning(msg)
+        print(msg, flush=True)
+        app.warnings.append(msg)
     log.info("VSD Pad %s - settings at %s%s", __version__, url, " (server)" if a.server else "")
     print("Settings:", url, flush=True)
     if link:

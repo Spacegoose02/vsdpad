@@ -13,11 +13,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image
 
-from . import PKG_DIR, __version__, autostart, iconpacks, layoutprofiles, sharepack, sync, templates, themes_io
+from . import PKG_DIR, __version__, ai, autostart, iconpacks, layoutprofiles, sharepack, sync, templates, themes_io
 from .actions import safe_run, run_steps
 from .navigator import Navigator
 from .render import list_themes, load_theme
-from .schema import ConfigError, layout as find_layout
+from .schema import ConfigError, layout as find_layout, validate_step
 from .update_mirror import ASSET_PATH, MirrorError, UpdateMirror
 
 WEB = os.path.join(PKG_DIR, "web")
@@ -47,6 +47,8 @@ class SettingsServer:
         self.password, self.user = password, (user or "admin").strip()
         self.sessions = Sessions(os.path.join(app.data_dir, "sessions.json")) if self.public else None
         self.token = secrets.token_urlsafe(24)
+        self.ai = ai.AIAccess(app.data_dir)   # Settings -> AI access (the MCP endpoint, see ai.py)
+        self.mcp = ai.MCP(self)
         self.httpd = None
         self._mirror = None
 
@@ -134,9 +136,8 @@ class SettingsServer:
         steps = body.get("steps")
         if not isinstance(steps, list) or len(steps) > 20:
             raise ValueError("bad steps")
-        for s in steps:
-            if not isinstance(s, dict):
-                raise ValueError("bad step")
+        for i, s in enumerate(steps, 1):
+            validate_step(s, f"step {i}")   # the same checks as a saved key (e.g. a wait is 0-60 seconds)
         if self.app.hub and self.app.hub.send(body.get("device"), {"do": "run", "steps": steps, "device": body.get("device"),
                                                                     "layout": body.get("layout")}):
             return {"ok": True, "page": None, "sent": True}   # pressed on the PC with the pad, like a real press
@@ -255,6 +256,17 @@ class SettingsServer:
             f.write(data)
         return {"ref": "img:" + name}
 
+    def ai_access(self, body=None):
+        """Settings -> AI access: GET = status, POST {"do": "on" | "off" | "new_key"}. A new key is returned once."""
+        if body is not None:
+            do = body.get("do")
+            if do not in ("on", "off", "new_key"):
+                raise ValueError("unknown AI access action")
+            info = self.ai.new_key() if do == "new_key" else self.ai.set_enabled(do == "on")
+        else:
+            info = self.ai.info()
+        return {**info, "url": self.url.rstrip("/") + "/mcp", "server": self.public}
+
     # ---- this PC and the VSD Pad server (Settings -> VSD Pad server) -------------------------
     def server_link(self):
         app = self.app
@@ -320,6 +332,8 @@ class SettingsServer:
 
             def _guard(self, post):
                 path = urllib.parse.urlparse(self.path).path
+                if path == "/mcp":   # an AI assistant (ai.py): its own key instead of the page token / password
+                    return self._guard_mcp(post)
                 if srv.public:
                     if path == "/healthz":
                         return True
@@ -355,6 +369,37 @@ class SettingsServer:
                 if post and not self.headers.get("Content-Type", "").startswith("application/json"):
                     return self._json({"error": "JSON required"}, 415)
                 return True
+
+            def _guard_mcp(self, post):
+                host, origin = self.headers.get("Host", ""), self.headers.get("Origin")
+                if not srv.public and host not in self._allowed_hosts():
+                    return self._json({"error": "bad host"}, 403)
+                ok_origins = {"http://" + host, "https://" + host} if srv.public else {"http://" + h for h in self._allowed_hosts()}
+                if origin is not None and origin not in ok_origins:
+                    return self._json({"error": "bad origin"}, 403)
+                if not srv.ai.check(self.headers.get("Authorization", "")):
+                    time.sleep(0.3)   # slow down guessing
+                    msg = ("AI access is off. Switch it on in VSD Pad: Settings & backup, AI access."
+                           if not srv.ai.info()["enabled"] else "Wrong AI access key. Make a new one in Settings & backup, AI access.")
+                    self._send(401, "application/json", json.dumps({"error": msg}).encode(),
+                               [("WWW-Authenticate", 'Bearer realm="VSD Pad"')])
+                    return False
+                if not post:
+                    self._send(405, "application/json", b'{"error": "POST JSON-RPC messages here"}', [("Allow", "POST")])
+                    return False
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    return self._json({"error": "JSON required"}, 415)
+                return True
+
+            def _mcp(self):
+                try:
+                    msg = self._body()
+                except ValueError as e:   # also bad JSON
+                    return self._json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {e}"}}, 400)
+                reply = srv.mcp.handle(msg)
+                if reply is None:
+                    return self._send(202, "application/json", b"")
+                return self._json(reply)
 
             def _send(self, code, ctype, data, extra=()):
                 self.send_response(code)
@@ -398,7 +443,12 @@ class SettingsServer:
                 return False
 
             def _body(self):
-                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = -1
+                if n < 0:   # rfile.read(-1) would wait for the connection to close: answer instead
+                    raise ValueError("bad Content-Length")
                 if n > MAX_BODY:
                     raise ValueError("That's too much data in one go.")
                 return json.loads(self.rfile.read(n) or b"{}")
@@ -474,6 +524,8 @@ class SettingsServer:
                         pid = q.get("id", [""])[0]
                         self._send(200, "application/zip", iconpacks.export_zip(pid),
                                    [("Content-Disposition", f'attachment; filename="{pid}-icons.zip"')])
+                    elif u.path == "/api/ai":                # AI access (ai.py)
+                        self._json(srv.ai_access())
                     elif u.path == "/api/server":            # this PC <-> the VSD Pad server (sync.py)
                         self._json(srv.server_link())
                     elif u.path == "/api/remote":            # phone / tablet remote (remote.py)
@@ -502,6 +554,8 @@ class SettingsServer:
                 if self._guard(True) is not True:
                     return
                 path = urllib.parse.urlparse(self.path).path
+                if path == "/mcp":
+                    return self._mcp()
                 try:
                     body = self._body()
                     if not isinstance(body, dict):
@@ -524,6 +578,8 @@ class SettingsServer:
                                           [("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")])
                     if path == "/api/server":
                         return self._json(srv.server_action(body))
+                    if path == "/api/ai":
+                        return self._json(srv.ai_access(body))
                     if path == "/sync/poll":
                         return self._json(srv.app.hub.poll(body, self.client_address[0]))
                     if path == "/sync/status":
