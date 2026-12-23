@@ -283,8 +283,14 @@ class Remote:
         base = t["runner"].view(cfg)["theme"] if t.get("runner") else cfg.get("theme", "modern")
         theme = page.get("theme") or dn["theme"] or base
         key = page["keys"].get(str(slot))
-        live = self.app.live_content(key)
-        return self.app.renderer.render(theme, key, live, slot, lay["cols"], lay["rows"], 0, page.get("backdrop"))
+        now = time.monotonic()
+        live = self.app.triggers.overlay(page["id"], slot, self.app.live_content(key), now)
+        sig, img = self.app.renderer.render(theme, key, live, slot, lay["cols"], lay["rows"], 0, page.get("backdrop"))
+        fc = self.app.triggers.flash_color(page["id"], slot, now)
+        if fc:   # an incoming trigger flashes this key (triggers.py)
+            from .triggers import flashed
+            sig, img = f"{sig}|flash{fc}", flashed(img, fc)
+        return sig, img
 
     def pad_state(self, pad_id):
         cfg = self.app.store.get()

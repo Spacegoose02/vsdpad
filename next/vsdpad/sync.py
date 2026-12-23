@@ -256,6 +256,15 @@ class Hub:
             self._cond.notify_all()
         return True
 
+    def broadcast(self, command):
+        """Queue a command for every connected PC. Returns how many got it."""
+        online = self.online()
+        with self._cond:
+            for name in online:
+                self.agents[name]["queue"].append(command)
+            self._cond.notify_all()
+        return len(online)
+
     def status(self, local):
         """The settings page's status: pads come from the connected PCs."""
         online = self.online()
@@ -494,6 +503,8 @@ class Follower:
                 self.settings.run(cmd)
             elif cmd.get("do") == "goto":
                 self.settings.goto(cmd)
+            elif cmd.get("do") == "trigger":   # from Home Assistant or a script, through the server (triggers.py)
+                self.app.triggers.apply(cmd.get("ops"))
         except Exception as e:
             LOG.warning("sync: %s from the server failed: %s", cmd.get("do"), e)
             self.app.report_error(cmd.get("device"), str(e))

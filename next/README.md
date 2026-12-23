@@ -28,6 +28,7 @@ To go back to the old app: Quit the new one from its tray icon and start the old
 - **Hold and double-press**, and **several steps per key** (e.g. open an app, wait, type some text).
 - **Pictures on keys** (upload any picture) and a **Steam games** folder with your cover art.
 - **App switching**: show a page while an app is in front (e.g. OBS), then go back.
+- **Incoming triggers**: Home Assistant or a script can flash a key, put text on a key or switch page.
 - **Undo** and **history**: every save keeps the previous version; download/restore your layout from a file.
 - Dims after a while if you want; a press wakes it.
 - **Profiles**: whole sets of pages (e.g. Work, Gaming, Streaming). Switch with a key, from your phone, or at set times.
@@ -74,6 +75,49 @@ It only works on your home network, each phone needs its own code, and it can pr
 The assistant can see your pads and pages, read and change keys, add pages, press keys, switch pages, undo, and look at a
 picture of a page or key. It never sees tokens, passwords or plugin settings, and every change it makes is in the history.
 It works through MCP at `http://127.0.0.1:8765/mcp` (this PC only), or on your VSD Pad server's address.
+
+## Incoming triggers (Home Assistant, scripts)
+
+Let something else tell your pad what's going on: flash the doorbell key, show the temperature on a key, or switch to
+the Lights page when you come home.
+
+1. Settings & backup → **Incoming triggers** → tick *Let Home Assistant or a script flash keys, put text on keys and change pages*.
+   On a PC, the first time, Windows asks whether VSD Pad may use the network: tick **Private networks** and click **Allow**.
+2. Copy the key it shows (only shown once; **Make a new key** if you lose it), and the address: `http://<this PC>:8791/trigger`,
+   or your VSD Pad server's own address (`http://<server>:8765/trigger`), which passes each trigger to the PC with the pad.
+3. Copy the **Home Assistant**, **PowerShell** or **curl** example from the same panel. **Flash it** tries a key from there.
+
+Each trigger is a POST with the key (`Authorization: Bearer <key>`) and a JSON body, or a list of up to 20:
+
+```
+{"do": "flash", "page": "Home", "key": 3, "seconds": 10, "color": "#ff0000"}     flash a key (0 seconds = until pressed)
+{"do": "text",  "page": "Home", "key": 3, "label": "Front door", "value": "21°", "icon": "🔔", "color": "#0078ff", "seconds": 60}
+{"do": "clear", "page": "Home", "key": 3}                                         leave out key, or page too, to clear more
+{"do": "page",  "page": "Lights", "pad": "Stream Deck"}                           leave out pad for every pad
+```
+
+`page` is a page's name or id; `key` is a key number (1 = top left) or a key's label (then `page` can be left out, and
+every key with that label is used). Pressing a flashing key stops the flash. Nothing is saved to your layout: text and
+flashes go when their time is up, when they're cleared, or when VSD Pad restarts. The trigger key can't read or change
+your layout, and web pages can't send triggers.
+
+Home Assistant (`configuration.yaml`), then call `rest_command.vsdpad` from any automation:
+
+```yaml
+rest_command:
+  vsdpad:
+    url: "http://192.168.1.20:8791/trigger"
+    method: post
+    content_type: application/json
+    headers:
+      Authorization: "Bearer vsdpad-trigger-..."
+    payload: '{{ command | to_json }}'
+
+# automation action:
+- action: rest_command.vsdpad
+  data:
+    command: {"do": "text", "page": "Home", "key": "Thermostat", "value": "{{ states('sensor.living_room_temperature') }}°"}
+```
 
 ## Sharing packs
 
