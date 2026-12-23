@@ -27,10 +27,12 @@ def _hash(key):
 
 
 class AIAccess:
-    """The on/off switch and the key (Settings -> AI access)."""
+    """The on/off switch and the key (Settings -> AI access). Incoming triggers (triggers.py) use one of these too,
+    with their own file and key."""
 
-    def __init__(self, data_dir):
-        self.path = os.path.join(data_dir, "ai.json")
+    def __init__(self, data_dir, filename="ai.json", prefix="vsdpad-ai-"):
+        self.path = os.path.join(data_dir, filename)
+        self.prefix = prefix
         self._lock = threading.Lock()
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -70,7 +72,7 @@ class AIAccess:
         return {**self.info(), "key": key}
 
     def _new_key(self):
-        key = "vsdpad-ai-" + secrets.token_urlsafe(32)
+        key = self.prefix + secrets.token_urlsafe(32)
         self.state.update(key_hash=_hash(key), made=time.time(), used=0)
         return key
 

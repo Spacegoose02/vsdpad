@@ -10,7 +10,7 @@ from .log import LOG
 from .navigator import Navigator
 from .plugins import load_plugins
 from .profiles import Profiles
-from . import layoutprofiles
+from . import layoutprofiles, triggers
 from . import iconpacks
 from .render import ANIM_FPS, Renderer, black
 from .schema import ID_RE, layout as find_layout
@@ -180,6 +180,11 @@ class DeviceRunner(threading.Thread):
             self._wake_swallow = None
             return
         if pressed:
+            if button <= self.info.key_count:
+                try:
+                    self.app.triggers.pressed(self.page()["id"], button)
+                except Exception:
+                    LOG.debug("trigger press", exc_info=True)
             self.gestures.press(button)
         else:
             self.gestures.release(button)
@@ -211,9 +216,10 @@ class DeviceRunner(threading.Thread):
         if self.cfg is None:
             self.cfg = store.get()
         dn = self.app.daynight.state(self.cfg)
+        trig = self.app.triggers.draw_state(now)   # text and flashes from incoming triggers (triggers.py)
         tick = int(now * ANIM_FPS) if self.animating and not self.dimmed and not self.app.sleeping else None  # animations pause while dimmed
         versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick,
-                    self.app.sleeping)
+                    self.app.sleeping, trig)
         if versions == self.seen and not force:
             return False
         if self.seen is None or versions[0] != self.seen[0]:
@@ -223,7 +229,7 @@ class DeviceRunner(threading.Thread):
             self.nav.configure(self.layout()["pages"])
             dn = self.app.daynight.state(self.cfg)
             versions = (store.version, self.nav.version, live.version, self.dimmed, flashing, dn["theme"], dn["brightness"], tick,
-                        self.app.sleeping)
+                        self.app.sleeping, trig)
         if self.seen is None or self.seen[:2] != versions[:2]:
             self.app.live.wake()   # other keys on screen now: fetch their live content right away
         self.seen = versions
@@ -294,12 +300,17 @@ class DeviceRunner(threading.Thread):
             lv = self.app.live_content(key)
             if lv and key["live"].get("plugin") == "profiles":   # "profile in use": this pad's own
                 lv = {**lv, "text": view["name"] or lv.get("text")}
+            t_now = now if now is not None else time.monotonic()
+            lv = self.app.triggers.overlay(page["id"], slot, lv, t_now)
             if slot in flashing:
                 lv = {"icon": "⚠", "label": "Didn't work", "color": [255, 80, 80]}
             if key and not animating and self.app.renderer.is_animated(key, lv):
                 animating = True
             sig, img = self.app.renderer.render(theme, key, lv, slot, self.info.cols, self.info.rows, dy, backdrop,
                                                 now if animating else None)
+            fc = None if slot in flashing else self.app.triggers.flash_color(page["id"], slot, t_now)
+            if fc:   # an incoming trigger flashes this key (triggers.py)
+                sig, img = f"{sig}|flash{fc}", triggers.flashed(img, fc)
             yield slot, key, f"{sig}|{dcfg.get('rotation', 0)}", img, animating
 
     def prefetch(self):
@@ -359,6 +370,8 @@ class App:
         self.profile_schedule = layoutprofiles.Scheduler(self)
         from .remote import Remote
         self.remote = Remote(self)        # phone / tablet remote (off until switched on in Settings)
+        from .triggers import Triggers
+        self.triggers = Triggers(self)    # incoming triggers from Home Assistant or scripts (off until switched on)
         self.hid = hid_module
         self.fake = fake_devices          # list of FakeDevice to use instead of USB
         self._runners, self._lock = {}, threading.RLock()
@@ -380,6 +393,7 @@ class App:
         self.profiles.start()
         self.profile_schedule.start()
         self.remote.start()
+        self.triggers.start()
         threading.Thread(target=self._scan_loop, name="scan", daemon=True).start()
 
     def stop(self):
@@ -388,6 +402,7 @@ class App:
         self.profiles.stop()
         self.profile_schedule.stop()
         self.remote.stop()
+        self.triggers.stop()
         self._prefetch_pool.shutdown(wait=False, cancel_futures=True)
         for r in self.runners():
             r.stop()

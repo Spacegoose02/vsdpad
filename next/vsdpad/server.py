@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image
 
-from . import PKG_DIR, __version__, ai, autostart, iconpacks, layoutprofiles, sharepack, sync, templates, themes_io
+from . import PKG_DIR, __version__, ai, autostart, triggers, iconpacks, layoutprofiles, sharepack, sync, templates, themes_io
 from .actions import safe_run, run_steps
 from .navigator import Navigator
 from .render import list_themes, load_theme
@@ -267,6 +267,25 @@ class SettingsServer:
             info = self.ai.info()
         return {**info, "url": self.url.rstrip("/") + "/mcp", "server": self.public}
 
+    def triggers_api(self, body=None):
+        """Settings -> Incoming triggers: GET = status, POST {"do": "on" | "off" | "new_key" | "test"}. A new key is
+        returned once. "test" flashes a key without the key, to check the pad shows it."""
+        t = self.app.triggers
+        info = None
+        if body is not None:
+            do = body.get("do")
+            if do == "test":
+                try:
+                    t.send(triggers.parse(self.app.store.get(), {"do": "flash", "page": body.get("page"), "key": body.get("key", 1),
+                                                                 "seconds": 3}))
+                except triggers.TriggerError as e:
+                    raise ValueError(str(e)) from None
+            elif do in ("on", "off", "new_key"):
+                info = t.new_key() if do == "new_key" else t.set_enabled(do == "on")
+            else:
+                raise ValueError("unknown trigger action")
+        return {**t.info(self.url if self.public else None), "key": (info or {}).get("key")}
+
     # ---- this PC and the VSD Pad server (Settings -> VSD Pad server) -------------------------
     def server_link(self):
         app = self.app
@@ -334,6 +353,8 @@ class SettingsServer:
                 path = urllib.parse.urlparse(self.path).path
                 if path == "/mcp":   # an AI assistant (ai.py): its own key instead of the page token / password
                     return self._guard_mcp(post)
+                if path == "/trigger" and srv.public:   # Home Assistant or a script (triggers.py): the trigger key
+                    return True                         # is checked with the request, and a web page is refused
                 if srv.public:
                     if path == "/healthz":
                         return True
@@ -526,6 +547,8 @@ class SettingsServer:
                                    [("Content-Disposition", f'attachment; filename="{pid}-icons.zip"')])
                     elif u.path == "/api/ai":                # AI access (ai.py)
                         self._json(srv.ai_access())
+                    elif u.path == "/api/triggers":          # incoming triggers (triggers.py)
+                        self._json(srv.triggers_api())
                     elif u.path == "/api/server":            # this PC <-> the VSD Pad server (sync.py)
                         self._json(srv.server_link())
                     elif u.path == "/api/remote":            # phone / tablet remote (remote.py)
@@ -556,6 +579,12 @@ class SettingsServer:
                 path = urllib.parse.urlparse(self.path).path
                 if path == "/mcp":
                     return self._mcp()
+                if path == "/trigger" and srv.public:
+                    code, obj = triggers.read_post(self.path, self.headers, self.rfile)
+                    if code is None:
+                        code, obj = srv.app.triggers.request(self.headers.get("Authorization", ""), obj)
+                    return self._send(code, "application/json", json.dumps(obj, ensure_ascii=False).encode(),
+                                      [("WWW-Authenticate", 'Bearer realm="VSD Pad"')] if code == 401 else ())
                 try:
                     body = self._body()
                     if not isinstance(body, dict):
@@ -580,6 +609,8 @@ class SettingsServer:
                         return self._json(srv.server_action(body))
                     if path == "/api/ai":
                         return self._json(srv.ai_access(body))
+                    if path == "/api/triggers":
+                        return self._json(srv.triggers_api(body))
                     if path == "/sync/poll":
                         return self._json(srv.app.hub.poll(body, self.client_address[0]))
                     if path == "/sync/status":
